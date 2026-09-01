@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ChevronDown, ChevronUp, Gauge, LocateFixed, Radio, Volume2 } from 'lucide-react';
+import { drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking } from '@/lib/driving-model';
+import { GpsSpeedTracker } from '@/lib/gps-speed-tracker';
 import { SampleEngine } from '@/lib/sample-engine';
 
 type EngineProfile = {
@@ -32,29 +34,12 @@ const profiles: EngineProfile[] = [
   { id: 'classic-flat6', name: '经典后置六缸', subtitle: '粗粝 · 老派机械感', model: 'Boxer 96 风格', cylinders: 6, idle: 820, redline: 7800, topSpeed: 290, audioUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, anchorRpm: 5200 },
 ];
 
-const gearSpeedFractions = [0.22, 0.34, 0.47, 0.62, 0.78, 0.92, 1];
-
-function drivetrainRpm(speed: number, gear: number, throttle: number, profile: EngineProfile) {
-  const gearRedlineSpeed = profile.topSpeed * gearSpeedFractions[gear - 1];
-  const coupledRpm = (speed / gearRedlineSpeed) * profile.redline;
-  const launchSlip = Math.max(0, 1 - speed / 18) * (throttle / 100) * profile.redline * 0.24;
-  return Math.max(profile.idle, Math.min(profile.redline, coupledRpm + launchSlip));
-}
+const PROFILE_STORAGE_KEY = 'asow-driver-profile';
+const GEARBOX_STORAGE_KEY = 'asow-driver-gearbox';
 
 function moveTowards(current: number, target: number, maximumDelta: number) {
   if (Math.abs(target - current) <= maximumDelta) return target;
   return current + Math.sign(target - current) * maximumDelta;
-}
-
-function distanceMeters(from: { latitude: number; longitude: number }, to: { latitude: number; longitude: number }) {
-  const earthRadius = 6371000;
-  const toRadians = Math.PI / 180;
-  const latitudeDelta = (to.latitude - from.latitude) * toRadians;
-  const longitudeDelta = (to.longitude - from.longitude) * toRadians;
-  const firstLatitude = from.latitude * toRadians;
-  const secondLatitude = to.latitude * toRadians;
-  const value = Math.sin(latitudeDelta / 2) ** 2 + Math.cos(firstLatitude) * Math.cos(secondLatitude) * Math.sin(longitudeDelta / 2) ** 2;
-  return earthRadius * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
 }
 
 export default function Home() {
@@ -70,6 +55,7 @@ export default function Home() {
   const [shifting, setShifting] = useState(false);
   const [gpsActive, setGpsActive] = useState(false);
   const [gpsLabel, setGpsLabel] = useState('GPS 关闭');
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const engineRef = useRef<SampleEngine | null>(null);
   const throttleRef = useRef(0);
   const speedRef = useRef(0);
@@ -79,17 +65,80 @@ export default function Home() {
   const shiftCooldownRef = useRef(0);
   const shiftTimerRef = useRef<number | null>(null);
   const audioRequestRef = useRef(0);
-  const lastGpsRef = useRef<{ latitude: number; longitude: number; speed: number; time: number } | null>(null);
+  const gpsTrackerRef = useRef(new GpsSpeedTracker());
 
-  useEffect(() => () => {
-    engineRef.current?.stop();
-    if (shiftTimerRef.current !== null) window.clearTimeout(shiftTimerRef.current);
+  const startGps = useCallback(() => {
+    const localSecureHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (!window.isSecureContext && !localSecureHost) {
+      setGpsLabel('GPS 需要 HTTPS');
+      return false;
+    }
+    if (!('geolocation' in navigator)) {
+      setGpsLabel('GPS 不可用');
+      return false;
+    }
+    gpsTrackerRef.current.reset();
+    setGpsActive(true);
+    setGpsLabel('GPS 搜索中');
+    return true;
   }, []);
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      startGps();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [startGps]);
+
+  useEffect(() => {
+    const recoverAudio = () => {
+      if (!document.hidden) void engineRef.current?.resume();
+    };
+    document.addEventListener('visibilitychange', recoverAudio);
+    window.addEventListener('focus', recoverAudio);
+    window.addEventListener('pageshow', recoverAudio);
+    return () => {
+      document.removeEventListener('visibilitychange', recoverAudio);
+      window.removeEventListener('focus', recoverAudio);
+      window.removeEventListener('pageshow', recoverAudio);
+      engineRef.current?.stop();
+      if (shiftTimerRef.current !== null) window.clearTimeout(shiftTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        const savedProfile = profiles.find((item) => item.id === window.localStorage.getItem(PROFILE_STORAGE_KEY));
+        if (savedProfile) {
+          setProfile(savedProfile);
+          rpmRef.current = savedProfile.idle;
+          setRpm(savedProfile.idle);
+        }
+        const savedGearbox = window.localStorage.getItem(GEARBOX_STORAGE_KEY);
+        if (savedGearbox === 'auto' || savedGearbox === 'manual') setGearbox(savedGearbox);
+      } catch {
+        // Device-local preferences are optional in restricted car browser modes.
+      }
+      setPreferencesReady(true);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => {
+    if (!preferencesReady) return;
+    try {
+      window.localStorage.setItem(PROFILE_STORAGE_KEY, profile.id);
+      window.localStorage.setItem(GEARBOX_STORAGE_KEY, gearbox);
+    } catch {
+      // Keep driving controls usable even when local storage is unavailable.
+    }
+  }, [gearbox, preferencesReady, profile.id]);
 
   function beginShift(nextGear: number) {
     if (nextGear === gearRef.current || shiftingRef.current) return;
     shiftingRef.current = true;
-    shiftCooldownRef.current = 0.74;
+    shiftCooldownRef.current = 0.36;
     gearRef.current = nextGear;
     setGear(nextGear);
     setShifting(true);
@@ -97,38 +146,65 @@ export default function Home() {
       shiftingRef.current = false;
       setShifting(false);
       shiftTimerRef.current = null;
-    }, 220);
+    }, 160);
   }
 
   useEffect(() => {
     if (!gpsActive || !('geolocation' in navigator)) return;
-    const watch = navigator.geolocation.watchPosition(
-      (position) => {
-        const now = position.timestamp || Date.now();
-        const previous = lastGpsRef.current;
-        const elapsed = previous ? Math.max(0.25, (now - previous.time) / 1000) : 1;
-        const point = { latitude: position.coords.latitude, longitude: position.coords.longitude };
-        const distanceSpeed = previous ? (distanceMeters(previous, point) / elapsed) * 3.6 : 0;
-        const sensorSpeed = typeof position.coords.speed === 'number' && position.coords.speed >= 0 ? position.coords.speed * 3.6 : null;
-        const measuredSpeed = sensorSpeed !== null && sensorSpeed > 0.6 ? sensorSpeed : distanceSpeed;
-        const nextSpeed = previous ? previous.speed + (Math.min(400, measuredSpeed) - previous.speed) * 0.42 : measuredSpeed;
-        const acceleration = previous ? (nextSpeed - previous.speed) / elapsed : 0;
-        const estimatedThrottle = nextSpeed < 1 ? 0 : Math.max(0, Math.min(100, 12 + acceleration * 7));
+    let watch: number | null = null;
+    let watchStartedAtMs = Date.now();
+    let lastFixAtMs = 0;
 
-        lastGpsRef.current = { ...point, speed: nextSpeed, time: now };
-        speedRef.current = nextSpeed;
-        throttleRef.current = estimatedThrottle;
-        setSpeed(nextSpeed);
-        setThrottle(estimatedThrottle);
-        setGpsLabel(`GPS 已定位 · ±${Math.round(position.coords.accuracy)}m`);
-      },
-      (error) => {
+    const receivePosition = (position: GeolocationPosition) => {
+      lastFixAtMs = Date.now();
+      const measurement = gpsTrackerRef.current.acceptFix({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        sensorSpeedMs: position.coords.speed,
+        receivedAtMs: lastFixAtMs,
+      });
+      setSpeed(measurement.displaySpeedKmh);
+      const gapLabel = measurement.fixGapMs === null ? '' : ` · ${measurement.fixGapMs}ms`;
+      setGpsLabel(`GPS 已定位 · ${measurement.source === 'sensor' ? '车速直读' : '坐标测速'}${gapLabel} · ±${Math.round(position.coords.accuracy)}m`);
+    };
+
+    const receiveError = (error: GeolocationPositionError) => {
+      if (error.code === error.PERMISSION_DENIED) {
         setGpsActive(false);
-        setGpsLabel(error.code === 1 ? 'GPS 未授权' : error.code === 3 ? 'GPS 定位超时' : 'GPS 暂不可用');
-      },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
-    );
-    return () => navigator.geolocation.clearWatch(watch);
+        setGpsLabel('GPS 未授权');
+        return;
+      }
+      setGpsLabel(error.code === error.TIMEOUT ? 'GPS 重新定位中' : 'GPS 信号暂不可用');
+    };
+
+    const beginWatch = () => {
+      if (watch !== null) navigator.geolocation.clearWatch(watch);
+      watchStartedAtMs = Date.now();
+      watch = navigator.geolocation.watchPosition(receivePosition, receiveError, {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 15000,
+      });
+    };
+
+    const recoverTracking = () => {
+      if (document.hidden || !shouldRestartGpsTracking(Date.now(), watchStartedAtMs, lastFixAtMs)) return;
+      setGpsLabel('GPS 重新定位中');
+      beginWatch();
+    };
+
+    beginWatch();
+    const watchdog = window.setInterval(recoverTracking, 5000);
+    document.addEventListener('visibilitychange', recoverTracking);
+    window.addEventListener('focus', recoverTracking);
+    window.addEventListener('pageshow', recoverTracking);
+    return () => {
+      window.clearInterval(watchdog);
+      document.removeEventListener('visibilitychange', recoverTracking);
+      window.removeEventListener('focus', recoverTracking);
+      window.removeEventListener('pageshow', recoverTracking);
+      if (watch !== null) navigator.geolocation.clearWatch(watch);
+    };
   }, [gpsActive]);
 
   useEffect(() => {
@@ -145,19 +221,20 @@ export default function Home() {
         speedRef.current = nextSpeed;
         setThrottle(nextThrottle);
         setSpeed(nextSpeed);
+      } else {
+        const gpsDynamics = gpsTrackerRef.current.tick(0.04, Date.now());
+        if (gpsDynamics.hasFix) {
+          nextSpeed = gpsDynamics.audioSpeedKmh;
+          nextThrottle = nextSpeed < 1 ? 0 : Math.max(0, Math.min(100, 10 + gpsDynamics.accelerationMs2 * 16));
+          speedRef.current = nextSpeed;
+          throttleRef.current = nextThrottle;
+          setThrottle(nextThrottle);
+        }
       }
 
       shiftCooldownRef.current = Math.max(0, shiftCooldownRef.current - 0.04);
       if (gearbox === 'auto' && !shiftingRef.current && shiftCooldownRef.current === 0) {
-        const currentGear = gearRef.current;
-        const currentTarget = drivetrainRpm(nextSpeed, currentGear, nextThrottle, profile);
-        if (currentTarget > profile.redline * 0.88 && currentGear < 7) {
-          beginShift(currentGear + 1);
-        } else if (currentGear > 1) {
-          const lowerGearRpm = drivetrainRpm(nextSpeed, currentGear - 1, nextThrottle, profile);
-          const needsLowerGear = currentTarget < profile.redline * 0.36 || (nextThrottle > 70 && currentTarget < profile.redline * 0.55);
-          if (needsLowerGear && lowerGearRpm < profile.redline * 0.9) beginShift(currentGear - 1);
-        }
+        beginShift(selectAutomaticGear(nextSpeed, gearRef.current, nextThrottle, profile));
       }
 
       const targetRpm = drivetrainRpm(nextSpeed, gearRef.current, nextThrottle, profile);
@@ -176,6 +253,7 @@ export default function Home() {
 
   async function chooseProfile(nextProfile: EngineProfile) {
     if (profile.id === nextProfile.id && running) return;
+    if (!gpsActive && isCarBrowser(navigator.userAgent)) startGps();
     const request = ++audioRequestRef.current;
     engineRef.current?.stop();
     engineRef.current = null;
@@ -213,26 +291,19 @@ export default function Home() {
     }
   }
 
+  function stopGps() {
+    gpsTrackerRef.current.reset();
+    setGpsActive(false);
+    setGpsLabel('GPS 关闭');
+    speedRef.current = 0;
+    throttleRef.current = 0;
+    setSpeed(0);
+    setThrottle(0);
+  }
+
   function toggleGps() {
-    const localSecureHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    if (!window.isSecureContext && !localSecureHost) {
-      setGpsLabel('GPS 需要 HTTPS');
-      return;
-    }
-    if (!('geolocation' in navigator)) {
-      setGpsLabel('GPS 不可用');
-      return;
-    }
-    const next = !gpsActive;
-    setGpsActive(next);
-    setGpsLabel(next ? 'GPS 搜索中' : 'GPS 关闭');
-    lastGpsRef.current = null;
-    if (!next) {
-      speedRef.current = 0;
-      throttleRef.current = 0;
-      setSpeed(0);
-      setThrottle(0);
-    }
+    if (gpsActive) stopGps();
+    else startGps();
   }
 
   function pressAccelerator(event: ReactPointerEvent<HTMLButtonElement>) {

@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking } from '../lib/driving-model.ts';
+
+const profile = { idle: 850, redline: 9000, topSpeed: 315 };
+
+test('识别特斯拉和 Qt 车机浏览器', () => {
+  assert.equal(isCarBrowser('Mozilla/5.0 (X11; Linux) Tesla/2026.20'), true);
+  assert.equal(isCarBrowser('Mozilla/5.0 QtCarBrowser'), true);
+  assert.equal(isCarBrowser('Mozilla/5.0 Chrome/140 Mobile Safari'), false);
+});
+
+test('快速加速跨越多个挡位时直接选择合适挡位', () => {
+  assert.equal(selectAutomaticGear(200, 1, 100, profile), 5);
+  assert.ok(drivetrainRpm(200, 5, 100, profile) < profile.redline * 0.88);
+});
+
+test('快速减速后直接回到合适低挡', () => {
+  assert.equal(selectAutomaticGear(50, 7, 0, profile), 2);
+});
+
+test('高负载时采用更积极的低挡', () => {
+  const cruisingGear = selectAutomaticGear(50, 5, 10, profile);
+  const accelerationGear = selectAutomaticGear(50, 5, 90, profile);
+
+  assert.ok(accelerationGear < cruisingGear);
+});
+
+test('稳定速度处于合理转速区间时保持当前挡位', () => {
+  assert.equal(selectAutomaticGear(110, 3, 35, profile), 3);
+});
+
+test('GPS 只有连续二十秒没有新定位才重建监听', () => {
+  assert.equal(shouldRestartGpsTracking(19999, 0, 0), false);
+  assert.equal(shouldRestartGpsTracking(20000, 0, 0), true);
+  assert.equal(shouldRestartGpsTracking(25000, 0, 10000), false);
+  assert.equal(shouldRestartGpsTracking(30000, 0, 10000), true);
+});

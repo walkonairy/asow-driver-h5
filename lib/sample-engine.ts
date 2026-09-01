@@ -98,6 +98,16 @@ export class SampleEngine {
     }
   }
 
+  async resume() {
+    if (!this.context || this.context.state !== 'suspended') return true;
+    try {
+      await this.context.resume();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   stop() {
     this.stopped = true;
     if (this.timer !== null) window.clearInterval(this.timer);
