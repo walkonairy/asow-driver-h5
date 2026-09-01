@@ -1,0 +1,1 @@
+asow-driver ALL=(root) NOPASSWD: /usr/bin/systemctl restart asow-driver-h5.service, /usr/bin/systemctl stop asow-driver-h5.service

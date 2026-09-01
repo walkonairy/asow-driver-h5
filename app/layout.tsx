@@ -12,21 +12,23 @@ const geistMono = Geist_Mono({
   subsets: ['latin'],
 });
 
+const publicUrl = 'https://weiguanghuilu.online/driver';
+
 export const metadata: Metadata = {
-  metadataBase: new URL('http://localhost:3000'),
+  metadataBase: new URL(`${publicUrl}/`),
   title: 'ASOW Driver — 真实超跑声浪',
   description: '使用真实车辆录音、GPS 车速和颗粒采样技术模拟超跑声浪。',
-  icons: { icon: '/favicon.svg' },
+  icons: { icon: `${publicUrl}/favicon.svg` },
   openGraph: {
     title: 'ASOW Driver — 真实超跑声浪',
     description: '真实车辆录音随 GPS 车速、挡位和转速实时变化。',
-    images: [{ url: '/og.png', width: 1200, height: 630, alt: 'ASOW Driver 合成声浪实验室' }],
+    images: [{ url: `${publicUrl}/og.png`, width: 1200, height: 630, alt: 'ASOW Driver 合成声浪实验室' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'ASOW Driver — 真实超跑声浪',
     description: '真实车辆录音随 GPS 车速、挡位和转速实时变化。',
-    images: ['/og.png'],
+    images: [`${publicUrl}/og.png`],
   },
 };
 

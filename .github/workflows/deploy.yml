@@ -1,0 +1,119 @@
+name: Deploy ASOW Driver H5
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-asow-driver-h5
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check source
+        run: npx oxlint app lib next.config.ts
+
+      - name: Build production release
+        run: npm run build
+
+      - name: Package release
+        run: tar -czf release.tar.gz dist package.json package-lock.json
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+
+      - name: Upload release
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          scp -i ~/.ssh/deploy_key -o BatchMode=yes \
+            release.tar.gz \
+            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/asow-driver-h5-$GITHUB_RUN_ID.tar.gz"
+
+      - name: Activate release
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_REVISION: ${{ github.sha }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            bash -s -- "$DEPLOY_REVISION" "$GITHUB_RUN_ID" <<'REMOTE'
+          set -euo pipefail
+
+          revision="$1"
+          run_id="$2"
+          short_revision="${revision:0:12}"
+          base="/opt/asow-driver-h5"
+          runtime="/opt/asow-driver-runtime/current/bin"
+          archive="/tmp/asow-driver-h5-$run_id.tar.gz"
+          release="$base/releases/$short_revision-$run_id"
+          candidate="$base/.current-$run_id"
+          rollback="$base/.rollback-$run_id"
+          previous="$(readlink -f "$base/current" 2>/dev/null || true)"
+
+          cleanup() {
+            rm -f "$archive" "$candidate" "$rollback"
+          }
+          trap cleanup EXIT
+
+          test -f "$archive"
+          test ! -e "$release"
+          mkdir -p "$release"
+          tar -xzf "$archive" -C "$release"
+          cd "$release"
+          PATH="$runtime:$PATH" "$runtime/npm" ci --omit=dev --ignore-scripts
+          test -f dist/server/index.js
+
+          ln -s "$release" "$candidate"
+          mv -Tf "$candidate" "$base/current"
+          if sudo -n systemctl restart asow-driver-h5.service; then
+            for attempt in 1 2 3 4 5 6; do
+              if curl -fsS http://127.0.0.1:4184/driver/ >/dev/null; then
+                printf '%s\n' "$revision" > "$release/REVISION"
+                echo "Deployed $revision"
+                exit 0
+              fi
+              sleep 2
+            done
+          fi
+
+          if [ -n "$previous" ] && [ -d "$previous" ]; then
+            ln -s "$previous" "$rollback"
+            mv -Tf "$rollback" "$base/current"
+            sudo -n systemctl restart asow-driver-h5.service
+          else
+            rm -f "$base/current"
+            sudo -n systemctl stop asow-driver-h5.service || true
+          fi
+          echo "Deployment failed and previous release was restored" >&2
+          exit 1
+          REMOTE

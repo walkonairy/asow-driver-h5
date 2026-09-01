@@ -1,0 +1,24 @@
+[Unit]
+Description=ASOW Driver H5 service
+After=network.target
+
+[Service]
+Type=simple
+User=asow-driver
+Group=asow-driver
+WorkingDirectory=/opt/asow-driver-h5/current
+Environment=NODE_ENV=production
+Environment=PATH=/opt/asow-driver-runtime/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ExecStart=/opt/asow-driver-runtime/current/bin/npm run start -- --hostname 127.0.0.1 --port 4184
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

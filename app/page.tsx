@@ -21,13 +21,15 @@ type EngineProfile = {
   topSpeed: number;
 };
 
+const publicPath = '/driver';
+
 const profiles: EngineProfile[] = [
-  { id: 'v8', name: '意大利 V8 风格', subtitle: '高转 · 双循环负载', model: '高转 V8 原型', cylinders: 8, idle: 850, redline: 9000, topSpeed: 315, audioUrl: '/audio/v8-ferrari.ogg', sampleStart: 0.1, sampleEnd: 0.86, loadUrl: '/audio/free-demo/v8-load.wav', coastUrl: '/audio/free-demo/v8-coast.wav', anchorRpm: 5570 },
-  { id: 'flat6', name: '德国 Flat-6 风格', subtitle: '金属 · 双循环负载', model: '水平对置原型', cylinders: 6, idle: 900, redline: 8400, topSpeed: 305, audioUrl: '/audio/flat6-porsche.ogg', sampleStart: 0.09, sampleEnd: 0.84, loadUrl: '/audio/free-demo/flat6-load.wav', coastUrl: '/audio/free-demo/flat6-coast.wav', anchorRpm: 5500 },
-  { id: 'gt-v8', name: '美式 GT V8', subtitle: '浑厚 · 大排量脉冲', model: 'FMC GT4 风格', cylinders: 8, idle: 780, redline: 7000, topSpeed: 310, audioUrl: '/audio/free-demo/sc-fmc-gt4.wav', sampleStart: 0, sampleEnd: 1, loadUrl: '/audio/free-demo/sc-fmc-gt4.wav', coastUrl: '/audio/free-demo/sc-fmc-gt4.wav', anchorRpm: 5000 },
-  { id: 'japan-v6', name: '日系 V6 自吸', subtitle: '清亮 · 线性高转', model: 'Murasama NSX 风格', cylinders: 6, idle: 800, redline: 8200, topSpeed: 285, audioUrl: '/audio/free-demo/sc-murasama-nsx.wav', sampleStart: 0, sampleEnd: 1, loadUrl: '/audio/free-demo/sc-murasama-nsx.wav', coastUrl: '/audio/free-demo/sc-murasama-nsx.wav', anchorRpm: 5600 },
-  { id: 'british-v6', name: '英伦双涡轮 V6', subtitle: '低沉 · 涡轮扭矩感', model: 'Lynx 220 风格', cylinders: 6, idle: 750, redline: 7200, topSpeed: 340, audioUrl: '/audio/free-demo/sc-lynx-220.wav', sampleStart: 0, sampleEnd: 1, loadUrl: '/audio/free-demo/sc-lynx-220.wav', coastUrl: '/audio/free-demo/sc-lynx-220.wav', anchorRpm: 4800 },
-  { id: 'classic-flat6', name: '经典后置六缸', subtitle: '粗粝 · 老派机械感', model: 'Boxer 96 风格', cylinders: 6, idle: 820, redline: 7800, topSpeed: 290, audioUrl: '/audio/free-demo/sc-boxer-96.wav', sampleStart: 0, sampleEnd: 1, loadUrl: '/audio/free-demo/sc-boxer-96.wav', coastUrl: '/audio/free-demo/sc-boxer-96.wav', anchorRpm: 5200 },
+  { id: 'v8', name: '意大利 V8 风格', subtitle: '高转 · 双循环负载', model: '高转 V8 原型', cylinders: 8, idle: 850, redline: 9000, topSpeed: 315, audioUrl: `${publicPath}/audio/v8-ferrari.ogg`, sampleStart: 0.1, sampleEnd: 0.86, loadUrl: `${publicPath}/audio/free-demo/v8-load.wav`, coastUrl: `${publicPath}/audio/free-demo/v8-coast.wav`, anchorRpm: 5570 },
+  { id: 'flat6', name: '德国 Flat-6 风格', subtitle: '金属 · 双循环负载', model: '水平对置原型', cylinders: 6, idle: 900, redline: 8400, topSpeed: 305, audioUrl: `${publicPath}/audio/flat6-porsche.ogg`, sampleStart: 0.09, sampleEnd: 0.84, loadUrl: `${publicPath}/audio/free-demo/flat6-load.wav`, coastUrl: `${publicPath}/audio/free-demo/flat6-coast.wav`, anchorRpm: 5500 },
+  { id: 'gt-v8', name: '美式 GT V8', subtitle: '浑厚 · 大排量脉冲', model: 'FMC GT4 风格', cylinders: 8, idle: 780, redline: 7000, topSpeed: 310, audioUrl: `${publicPath}/audio/free-demo/sc-fmc-gt4.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-fmc-gt4.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-fmc-gt4.wav`, anchorRpm: 5000 },
+  { id: 'japan-v6', name: '日系 V6 自吸', subtitle: '清亮 · 线性高转', model: 'Murasama NSX 风格', cylinders: 6, idle: 800, redline: 8200, topSpeed: 285, audioUrl: `${publicPath}/audio/free-demo/sc-murasama-nsx.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-murasama-nsx.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-murasama-nsx.wav`, anchorRpm: 5600 },
+  { id: 'british-v6', name: '英伦双涡轮 V6', subtitle: '低沉 · 涡轮扭矩感', model: 'Lynx 220 风格', cylinders: 6, idle: 750, redline: 7200, topSpeed: 340, audioUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, anchorRpm: 4800 },
+  { id: 'classic-flat6', name: '经典后置六缸', subtitle: '粗粝 · 老派机械感', model: 'Boxer 96 风格', cylinders: 6, idle: 820, redline: 7800, topSpeed: 290, audioUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, anchorRpm: 5200 },
 ];
 
 const gearSpeedFractions = [0.22, 0.34, 0.47, 0.62, 0.78, 0.92, 1];
