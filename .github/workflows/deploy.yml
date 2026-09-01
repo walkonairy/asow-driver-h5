@@ -80,6 +80,32 @@ jobs:
           rollback="$base/.rollback-$run_id"
           previous="$(readlink -f "$base/current" 2>/dev/null || true)"
 
+          verify_public_assets() {
+            "$runtime/node" --input-type=module <<'NODE'
+          const pageUrl = "https://weiguanghuilu.online/driver/";
+          const pageResponse = await fetch(pageUrl, { cache: "no-store" });
+          if (!pageResponse.ok) throw new Error(`Page returned ${pageResponse.status}`);
+          const html = await pageResponse.text();
+          const paths = new Set(
+            Array.from(html.matchAll(/(?:src|href)="(\/driver\/_next\/[^"]+)"/g), (match) => match[1]),
+          );
+          paths.add("/driver/favicon.svg");
+          paths.add("/driver/og.png");
+          paths.add("/driver/audio/v8-ferrari.ogg");
+          if (paths.size < 4) throw new Error("No generated assets found in page HTML");
+          const failures = [];
+          for (const path of paths) {
+            const response = await fetch(new URL(path, pageUrl), {
+              cache: "no-store",
+              headers: { Range: "bytes=0-0" },
+            });
+            if (!response.ok) failures.push(`${path}: ${response.status}`);
+          }
+          if (failures.length) throw new Error(`Asset check failed: ${failures.join(", ")}`);
+          console.log(`Verified ${paths.size} public assets`);
+          NODE
+          }
+
           cleanup() {
             rm -f "$archive" "$candidate" "$rollback"
           }
@@ -97,7 +123,8 @@ jobs:
           mv -Tf "$candidate" "$base/current"
           if sudo -n systemctl restart asow-driver-h5.service; then
             for attempt in 1 2 3 4 5 6; do
-              if curl -fsS http://127.0.0.1:4184/driver/ >/dev/null; then
+              if curl -fsS http://127.0.0.1:4184/driver/ >/dev/null \
+                && verify_public_assets; then
                 printf '%s\n' "$revision" > "$release/REVISION"
                 echo "Deployed $revision"
                 exit 0
