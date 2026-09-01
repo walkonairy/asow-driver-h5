@@ -76,6 +76,7 @@ jobs:
           runtime="/opt/asow-driver-runtime/current/bin"
           archive="/tmp/asow-driver-h5-$run_id.tar.gz"
           release="$base/releases/$short_revision-$run_id"
+          static_root="$base/static/_next"
           candidate="$base/.current-$run_id"
           rollback="$base/.rollback-$run_id"
           previous="$(readlink -f "$base/current" 2>/dev/null || true)"
@@ -118,6 +119,8 @@ jobs:
           cd "$release"
           PATH="$runtime:$PATH" "$runtime/npm" ci --omit=dev --ignore-scripts
           test -f dist/server/index.js
+          mkdir -p "$static_root"
+          cp -a dist/client/driver/_next/. "$static_root/"
 
           ln -s "$release" "$candidate"
           mv -Tf "$candidate" "$base/current"
