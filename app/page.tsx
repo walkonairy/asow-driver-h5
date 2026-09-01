@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ChevronDown, ChevronUp, Gauge, LocateFixed, Radio, Volume2 } from 'lucide-react';
-import { drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking } from '@/lib/driving-model';
+import { applySimulationBrake, drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking } from '@/lib/driving-model';
 import { GpsSpeedTracker } from '@/lib/gps-speed-tracker';
 import { SampleEngine } from '@/lib/sample-engine';
 
@@ -32,6 +32,7 @@ const profiles: EngineProfile[] = [
   { id: 'japan-v6', name: '日系 V6 自吸', subtitle: '清亮 · 线性高转', model: 'Murasama NSX 风格', cylinders: 6, idle: 800, redline: 8200, topSpeed: 285, audioUrl: `${publicPath}/audio/free-demo/sc-murasama-nsx.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-murasama-nsx.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-murasama-nsx.wav`, anchorRpm: 5600 },
   { id: 'british-v6', name: '英伦双涡轮 V6', subtitle: '低沉 · 涡轮扭矩感', model: 'Lynx 220 风格', cylinders: 6, idle: 750, redline: 7200, topSpeed: 340, audioUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, anchorRpm: 4800 },
   { id: 'classic-flat6', name: '经典后置六缸', subtitle: '粗粝 · 老派机械感', model: 'Boxer 96 风格', cylinders: 6, idle: 820, redline: 7800, topSpeed: 290, audioUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, anchorRpm: 5200 },
+  { id: 'formula-v10', name: '方程式 V10', subtitle: '尖锐 · 万转竞赛声线', model: '3.0L V10 原型', cylinders: 10, idle: 5000, redline: 19000, topSpeed: 360, audioUrl: `${publicPath}/audio/free-demo/f1v10.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/f1v10.wav`, coastUrl: `${publicPath}/audio/free-demo/f1v10.wav`, anchorRpm: 12250 },
 ];
 
 const PROFILE_STORAGE_KEY = 'asow-driver-profile';
@@ -47,6 +48,7 @@ export default function Home() {
   const [running, setRunning] = useState(false);
   const [audioStatus, setAudioStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [acceleratorPressed, setAcceleratorPressed] = useState(false);
+  const [brakePressed, setBrakePressed] = useState(false);
   const [throttle, setThrottle] = useState(0);
   const [speed, setSpeed] = useState(0);
   const [rpm, setRpm] = useState(profile.idle);
@@ -78,6 +80,8 @@ export default function Home() {
       return false;
     }
     gpsTrackerRef.current.reset();
+    setAcceleratorPressed(false);
+    setBrakePressed(false);
     setGpsActive(true);
     setGpsLabel('GPS 搜索中');
     return true;
@@ -214,9 +218,14 @@ export default function Home() {
       let nextThrottle = throttleRef.current;
 
       if (!gpsActive) {
-        nextThrottle = acceleratorPressed ? Math.min(100, nextThrottle + 7) : Math.max(0, nextThrottle - 5);
-        const acceleration = Math.max(0.42, 1.2 - nextSpeed / 380);
-        nextSpeed = acceleratorPressed ? Math.min(profile.topSpeed, nextSpeed + acceleration) : Math.max(0, nextSpeed - 0.48);
+        if (brakePressed) {
+          nextThrottle = Math.max(0, nextThrottle - 12);
+          nextSpeed = applySimulationBrake(nextSpeed);
+        } else {
+          nextThrottle = acceleratorPressed ? Math.min(100, nextThrottle + 7) : Math.max(0, nextThrottle - 5);
+          const acceleration = Math.max(0.42, 1.2 - nextSpeed / 380);
+          nextSpeed = acceleratorPressed ? Math.min(profile.topSpeed, nextSpeed + acceleration) : Math.max(0, nextSpeed - 0.48);
+        }
         throttleRef.current = nextThrottle;
         speedRef.current = nextSpeed;
         setThrottle(nextThrottle);
@@ -245,7 +254,7 @@ export default function Home() {
       setRpm(nextRpm);
     }, 40);
     return () => window.clearInterval(timer);
-  }, [acceleratorPressed, gearbox, gpsActive, profile, running]);
+  }, [acceleratorPressed, brakePressed, gearbox, gpsActive, profile, running]);
 
   useEffect(() => {
     engineRef.current?.setDynamics(rpm, profile.redline, shifting ? 0.04 : throttle / 100);
@@ -258,6 +267,7 @@ export default function Home() {
     engineRef.current?.stop();
     engineRef.current = null;
     setAcceleratorPressed(false);
+    setBrakePressed(false);
     setRunning(false);
     setAudioStatus('loading');
     setProfile(nextProfile);
@@ -309,7 +319,15 @@ export default function Home() {
   function pressAccelerator(event: ReactPointerEvent<HTMLButtonElement>) {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+    setBrakePressed(false);
     setAcceleratorPressed(true);
+  }
+
+  function pressBrake(event: ReactPointerEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setAcceleratorPressed(false);
+    setBrakePressed(true);
   }
 
   function shift(nextGear: number) {
@@ -331,7 +349,7 @@ export default function Home() {
         <div className="drive-layout">
           <aside className="sound-rail" aria-labelledby="sound-rail-title">
             <div className="sound-rail-heading">
-              <div><span>6 种发动机性格</span><h2 id="sound-rail-title">选择驾驶声浪</h2></div>
+              <div><span>7 种发动机性格</span><h2 id="sound-rail-title">选择驾驶声浪</h2></div>
               <Radio aria-hidden="true" />
             </div>
             <p className="sound-rail-help">点按即可播放，行驶中也能随时切换。</p>
@@ -356,7 +374,7 @@ export default function Home() {
             <div className="dial-wrap">
               <svg className="dial" viewBox="0 0 420 420" aria-label={`当前时速 ${Math.round(speed)} 公里`}>
                 <circle className="dial-track" cx="210" cy="210" r="172" pathLength="100" />
-                <circle className="dial-progress" cx="210" cy="210" r="172" pathLength="100" style={{ strokeDashoffset: 100 - rpmRatio * 74 }} />
+                <circle className="dial-progress" cx="210" cy="210" r="172" pathLength="100" style={{ strokeDashoffset: 100 - rpmRatio * 100 }} />
               </svg>
               <div className="dial-content">
                 <span className="gear-label">挡位</span>
@@ -376,12 +394,36 @@ export default function Home() {
                 onPointerUp={() => setAcceleratorPressed(false)}
                 onPointerCancel={() => setAcceleratorPressed(false)}
                 onLostPointerCapture={() => setAcceleratorPressed(false)}
-                onKeyDown={(event) => { if (event.key === ' ' || event.key === 'Enter') setAcceleratorPressed(true); }}
+                onKeyDown={(event) => {
+                  if (event.key === ' ' || event.key === 'Enter') {
+                    setBrakePressed(false);
+                    setAcceleratorPressed(true);
+                  }
+                }}
                 onKeyUp={() => setAcceleratorPressed(false)}
                 onContextMenu={(event) => event.preventDefault()}
               >
                 <span>{acceleratorPressed ? '全油门加速中' : '按住油门'}</span>
                 <small>{gpsActive ? 'GPS 模式下自动控制' : running ? '松开后自动减速' : '先在左侧选择声浪'}</small>
+              </button>
+              <button
+                className={`brake-button ${brakePressed ? 'is-pressed' : ''}`}
+                disabled={!running || gpsActive}
+                onPointerDown={pressBrake}
+                onPointerUp={() => setBrakePressed(false)}
+                onPointerCancel={() => setBrakePressed(false)}
+                onLostPointerCapture={() => setBrakePressed(false)}
+                onKeyDown={(event) => {
+                  if (event.key === ' ' || event.key === 'Enter') {
+                    setAcceleratorPressed(false);
+                    setBrakePressed(true);
+                  }
+                }}
+                onKeyUp={() => setBrakePressed(false)}
+                onContextMenu={(event) => event.preventDefault()}
+              >
+                <span>{brakePressed ? '强力制动中' : '按住刹车'}</span>
+                <small>{gpsActive ? 'GPS 模式下自动控制' : running ? '松开停止制动' : '先在左侧选择声浪'}</small>
               </button>
             </div>
 

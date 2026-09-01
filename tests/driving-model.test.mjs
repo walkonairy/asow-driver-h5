@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking } from '../lib/driving-model.ts';
+import { applySimulationBrake, drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking } from '../lib/driving-model.ts';
 
 const profile = { idle: 850, redline: 9000, topSpeed: 315 };
 
@@ -35,4 +35,10 @@ test('GPS 只有连续二十秒没有新定位才重建监听', () => {
   assert.equal(shouldRestartGpsTracking(20000, 0, 0), true);
   assert.equal(shouldRestartGpsTracking(25000, 0, 10000), false);
   assert.equal(shouldRestartGpsTracking(30000, 0, 10000), true);
+});
+
+test('模拟刹车快速减速且不会产生负速度', () => {
+  assert.equal(applySimulationBrake(100), 98.7);
+  assert.equal(applySimulationBrake(300), 298.2);
+  assert.equal(applySimulationBrake(0.5), 0);
 });

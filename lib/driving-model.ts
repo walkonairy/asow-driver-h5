@@ -18,6 +18,11 @@ export function drivetrainRpm(speed: number, gear: number, throttle: number, pro
   return Math.max(profile.idle, Math.min(profile.redline, rawDrivetrainRpm(speed, gear, throttle, profile)));
 }
 
+export function applySimulationBrake(speed: number) {
+  const braking = Math.min(1.8, 0.9 + speed / 250);
+  return Math.max(0, speed - braking);
+}
+
 export function selectAutomaticGear(speed: number, currentGear: number, throttle: number, profile: DrivetrainProfile) {
   let nextGear = currentGear;
 

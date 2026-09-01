@@ -15,3 +15,13 @@
 - License: Free Art License
 - Files: `sc-boxer-96.wav`, `sc-fmc-gt4.wav`, `sc-lynx-220.wav`, `sc-murasama-nsx.wav`
 
+## Speed Dreams open-wheel loop
+
+The source repository identifies its artwork as licensed under the [Free Art License](https://artlibre.org/licence/lal/en/).
+
+### Formula V10
+
+- Author: Vicente Marti
+- Source: https://forge.a-lec.org/speed-dreams/mp1-vicente
+- License: Free Art License
+- Source file: `f1v10.wav`

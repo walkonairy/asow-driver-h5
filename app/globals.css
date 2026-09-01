@@ -95,7 +95,7 @@ button { color: inherit; }
 
 .dial-wrap { position: relative; width: min(480px, 54vw); aspect-ratio: 1; margin: clamp(-4px, 0vh, 12px) auto -10px; display: grid; place-items: center; }
 .dial { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(137deg); overflow: visible; }
-.dial circle { fill: none; stroke-width: 4; stroke-linecap: butt; stroke-dasharray: 74 26; }
+.dial circle { fill: none; stroke-width: 4; stroke-linecap: butt; stroke-dasharray: 100; }
 .dial-track { stroke: rgba(255,255,255,.10); }
 .dial-progress { stroke: #ffb000; stroke-dashoffset: 100; transition: stroke-dashoffset .16s linear; filter: drop-shadow(0 0 8px rgba(255,176,0,.5)); }
 .dial-content { position: relative; display: flex; flex-direction: column; align-items: center; }
@@ -108,13 +108,16 @@ button { color: inherit; }
 .redline { position: absolute; right: -2%; top: 47%; color: #ff3b30; font: 700 8px var(--font-geist-mono), monospace; transform: rotate(78deg); letter-spacing: .12em; }
 
 .control-deck { width: min(620px, 100%); position: relative; z-index: 2; }
-.accelerator-button { min-height: 72px; border: 1px solid rgba(255,176,0,.42); background: linear-gradient(120deg, rgba(255,176,0,.08), rgba(255,176,0,.02)); color: #ffb000; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: 0 20px; cursor: pointer; touch-action: none; user-select: none; transition: background .12s, border-color .12s, transform .12s; }
-.accelerator-button { width: 100%; }
-.accelerator-button span { font: 800 14px var(--font-geist-mono), monospace; letter-spacing: .08em; }
-.accelerator-button small { margin-top: 6px; color: #8c8f93; font-size: 10px; letter-spacing: .05em; }
+.pedal-deck { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.accelerator-button, .brake-button { width: 100%; min-height: 72px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: 0 20px; cursor: pointer; touch-action: none; user-select: none; transition: background .12s, border-color .12s, transform .12s; }
+.accelerator-button { border: 1px solid rgba(255,176,0,.42); background: linear-gradient(120deg, rgba(255,176,0,.08), rgba(255,176,0,.02)); color: #ffb000; }
+.brake-button { border: 1px solid rgba(255,59,48,.42); background: linear-gradient(120deg, rgba(255,59,48,.09), rgba(255,59,48,.02)); color: #ff6259; }
+.accelerator-button span, .brake-button span { font: 800 14px var(--font-geist-mono), monospace; letter-spacing: .08em; }
+.accelerator-button small, .brake-button small { margin-top: 6px; color: #8c8f93; font-size: 10px; letter-spacing: .05em; }
 .accelerator-button.is-pressed { background: #ffb000; color: #08090a; border-color: #ffb000; transform: translateY(2px); box-shadow: 0 0 32px rgba(255,176,0,.24); }
-.accelerator-button.is-pressed small { color: rgba(8,9,10,.65); }
-.accelerator-button:disabled { opacity: .32; cursor: not-allowed; }
+.brake-button.is-pressed { background: #ff3b30; color: #08090a; border-color: #ff3b30; transform: translateY(2px); box-shadow: 0 0 32px rgba(255,59,48,.24); }
+.accelerator-button.is-pressed small, .brake-button.is-pressed small { color: rgba(8,9,10,.65); }
+.accelerator-button:disabled, .brake-button:disabled { opacity: .32; cursor: not-allowed; }
 .secondary-controls { width: min(620px, 100%); margin-top: 22px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; }
 .gearbox-toggle { display: flex; border: 1px solid rgba(255,255,255,.12); padding: 3px; }
 .gearbox-toggle button, .gps-button, .paddles button { border: 0; background: transparent; color: #73777b; height: 32px; padding: 0 11px; font: 700 9px var(--font-geist-mono), monospace; letter-spacing: .1em; cursor: pointer; }
@@ -132,6 +135,12 @@ button { color: inherit; }
 
 button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid #ffb000; outline-offset: 3px; }
 @keyframes pulse { 50% { opacity: .45; } }
+
+@media (min-width: 961px) {
+  .sound-rail { min-height: 0; max-height: calc(100svh - 150px); }
+  .sound-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+  .sound-list::-webkit-scrollbar { display: none; }
+}
 
 @media (max-width: 960px) {
   .drive-layout { grid-template-columns: 1fr; }
@@ -160,7 +169,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   .telemetry-row strong { max-width: 88px; overflow: hidden; text-overflow: ellipsis; font-size: 8px; }
   .dial-wrap { width: min(420px, 100vw); margin-top: -2px; }
   .control-deck { margin-top: -12px; }
-  .accelerator-button { min-height: 82px; align-items: center; }
+  .accelerator-button, .brake-button { min-height: 82px; align-items: center; padding-inline: 10px; }
   .secondary-controls { grid-template-columns: 1fr auto; }
   .paddles { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }
   .paddles button { flex: 1; justify-content: center; }
