@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceThrottleTransientGate, createThrottleTransientGate, resolveRpmLayerMix, resolveThrottleTransientWindow } from '../lib/sample-engine.ts';
+import { advanceThrottleTransientGate, createThrottleTransientGate, preloadEngineAudio, resolveInitialRpmLayerIndices, resolveRpmLayerMix, resolveThrottleTransientWindow } from '../lib/sample-engine.ts';
 
 const twoLayers = [
   { url: '/low.wav', anchorRpm: 2000, trimDb: 2, playbackRate: [0.68, 1.7] },
@@ -70,6 +70,44 @@ test('每层响度修正使用分贝换算且不改变等功率权重', () => {
 
 test('没有转速层时返回空混音', () => {
   assert.deepEqual(resolveRpmLayerMix(3000, []), []);
+});
+
+test('首次加载只选择当前转速真正需要的循环层', () => {
+  assert.deepEqual(resolveInitialRpmLayerIndices(2900, twoLayers), [0]);
+  assert.deepEqual(resolveInitialRpmLayerIndices(3250, twoLayers), [0, 1]);
+  assert.deepEqual(resolveInitialRpmLayerIndices(9000, twoLayers), [1]);
+  assert.deepEqual(resolveInitialRpmLayerIndices(900, []), []);
+});
+
+test('预加载复用请求且不会提前下载当前转速不需要的高转层', async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedUrls = [];
+  globalThis.fetch = async (url) => {
+    if (typeof url !== 'string') {
+      throw new TypeError('测试预期收到字符串 URL');
+    }
+    requestedUrls.push(url);
+    return new Response(new ArrayBuffer(8), { status: 200 });
+  };
+
+  const options = {
+    rpmLayers: [
+      { url: '/cache-low.wav', anchorRpm: 2000 },
+      { url: '/cache-high.wav', anchorRpm: 8000, crossfadeFromPreviousRpm: [3000, 3500] },
+    ],
+    throttleTransient: { url: '/cache-throttle.wav' },
+    initialRpm: 1200,
+  };
+  try {
+    await Promise.all([preloadEngineAudio(options), preloadEngineAudio(options)]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.deepEqual(
+    requestedUrls.sort((left, right) => left.localeCompare(right)),
+    ['/cache-low.wav', '/cache-throttle.wav'],
+  );
 });
 
 test('油门瞬态首帧只同步负载，切换车型时不会误触发', () => {

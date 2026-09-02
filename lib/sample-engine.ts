@@ -37,6 +37,7 @@ export type SampleEngineOptions = {
   carAudioTuning?: CarAudioTuning;
   rpmLoopTuning?: RpmLoopTuning;
   throttleTransient?: ThrottleTransient;
+  initialRpm?: number;
 };
 
 export type RpmLayerMix = {
@@ -57,6 +58,92 @@ const THROTTLE_TRANSIENT_RESET_LOAD = 0.1;
 const THROTTLE_TRANSIENT_COOLDOWN_SECONDS = 0.32;
 const MAX_THROTTLE_TRANSIENT_VOICES = 2;
 const MIN_THROTTLE_TRANSIENT_DURATION_SECONDS = 0.12;
+const MAX_ENCODED_AUDIO_CACHE_ENTRIES = 12;
+const MAX_DECODED_AUDIO_CACHE_ENTRIES = 24;
+
+let sharedAudioContext: AudioContext | null = null;
+const encodedAudioCache = new Map<string, Promise<ArrayBuffer>>();
+const decodedAudioCache = new Map<string, Promise<AudioBuffer>>();
+
+function readRecentCacheEntry<T>(cache: Map<string, T>, key: string) {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function trimCache<T>(cache: Map<string, T>, maximumEntries: number) {
+  while (cache.size > maximumEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) return;
+    cache.delete(oldestKey);
+  }
+}
+
+function loadEncodedAudio(url: string) {
+  const cached = readRecentCacheEntry(encodedAudioCache, url);
+  if (cached) return cached;
+
+  const request = fetch(url)
+    .then((response) => {
+      if (!response.ok) throw new Error(`无法加载发动机录音：${url}`);
+      return response.arrayBuffer();
+    })
+    .catch((error) => {
+      if (encodedAudioCache.get(url) === request) encodedAudioCache.delete(url);
+      throw error;
+    });
+  encodedAudioCache.set(url, request);
+  trimCache(encodedAudioCache, MAX_ENCODED_AUDIO_CACHE_ENTRIES);
+  return request;
+}
+
+function getSharedAudioContext() {
+  if (!sharedAudioContext || sharedAudioContext.state === 'closed') {
+    sharedAudioContext = new AudioContext({ latencyHint: 'interactive' });
+    decodedAudioCache.clear();
+  }
+  return sharedAudioContext;
+}
+
+function loadDecodedAudio(context: AudioContext, url: string) {
+  const cached = readRecentCacheEntry(decodedAudioCache, url);
+  if (cached) return cached;
+
+  const encodedRequest = loadEncodedAudio(url);
+  const request = encodedRequest
+    .then((encoded) => context.decodeAudioData(encoded.slice(0)))
+    .then((buffer) => {
+      if (encodedAudioCache.get(url) === encodedRequest) encodedAudioCache.delete(url);
+      return buffer;
+    })
+    .catch((error) => {
+      if (decodedAudioCache.get(url) === request) decodedAudioCache.delete(url);
+      throw error;
+    });
+  decodedAudioCache.set(url, request);
+  trimCache(decodedAudioCache, MAX_DECODED_AUDIO_CACHE_ENTRIES);
+  return request;
+}
+
+function waitForAbort<T>(request: Promise<T>, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(new DOMException('声浪载入已取消', 'AbortError'));
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = () => reject(new DOMException('声浪载入已取消', 'AbortError'));
+    signal.addEventListener('abort', handleAbort, { once: true });
+    request.then(
+      (value) => {
+        signal.removeEventListener('abort', handleAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', handleAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 function clamp(value: number, minimum: number, maximum: number) {
   return Math.max(minimum, Math.min(maximum, value));
@@ -159,6 +246,37 @@ export function resolveRpmLayerMix(rpm: number, layers: readonly RpmLoopLayer[])
   });
 }
 
+export function resolveInitialRpmLayerIndices(rpm: number, layers: readonly RpmLoopLayer[]) {
+  const activeIndices = resolveRpmLayerMix(rpm, layers)
+    .map((layer, index) => ({ index, weight: layer.weight }))
+    .filter((layer) => layer.weight > 0)
+    .map((layer) => layer.index);
+  return activeIndices.length > 0 ? activeIndices : layers.length > 0 ? [0] : [];
+}
+
+function collectEngineAudioUrls(options: SampleEngineOptions) {
+  const continuousUrls = options.rpmLayers?.length
+    ? options.rpmLayers.map((layer) => layer.url)
+    : options.loadUrl && options.coastUrl
+      ? [options.loadUrl, options.coastUrl]
+      : options.url
+        ? [options.url]
+        : [];
+  return [...new Set([...continuousUrls, ...(options.throttleTransient ? [options.throttleTransient.url] : [])])];
+}
+
+function collectInitialAudioUrls(options: SampleEngineOptions) {
+  if (!options.rpmLayers?.length || options.initialRpm === undefined) return collectEngineAudioUrls(options);
+  const layers = normalizeRpmLayers(options.rpmLayers);
+  const urls = resolveInitialRpmLayerIndices(options.initialRpm, layers).map((index) => layers[index].url);
+  if (options.throttleTransient) urls.push(options.throttleTransient.url);
+  return [...new Set(urls)];
+}
+
+export async function preloadEngineAudio(options: SampleEngineOptions) {
+  await Promise.allSettled(collectInitialAudioUrls(options).map((url) => loadEncodedAudio(url)));
+}
+
 function normalizeRpmLayers(layers: readonly RpmLoopLayer[] | undefined) {
   if (!layers || layers.length === 0) return [];
   const normalized = [...layers].sort((left, right) => left.anchorRpm - right.anchorRpm);
@@ -181,8 +299,8 @@ export class SampleEngine {
   private bassFilter: BiquadFilterNode | null = null;
   private lowpassFilter: BiquadFilterNode | null = null;
   private rpmLoopBus: GainNode | null = null;
-  private loopSources: AudioBufferSourceNode[] = [];
-  private loopGains: GainNode[] = [];
+  private loopSources: Array<AudioBufferSourceNode | null> = [];
+  private loopGains: Array<GainNode | null> = [];
   private rpmLayers: RpmLoopLayer[] = [];
   private throttleTransientBuffer: AudioBuffer | null = null;
   private throttleTransientGain = decibelsToGain(-8);
@@ -193,6 +311,7 @@ export class SampleEngine {
   private timer: number | null = null;
   private nextGrainTime = 0;
   private rpmRatio = 0;
+  private currentRpm = 0;
   private load = 0;
   private sampleStart = 0.08;
   private sampleEnd = 0.86;
@@ -204,7 +323,7 @@ export class SampleEngine {
   private abortController: AbortController | null = null;
 
   async start(options: SampleEngineOptions) {
-    const context = new AudioContext({ latencyHint: 'interactive' });
+    const context = getSharedAudioContext();
     this.context = context;
     this.stopped = false;
     this.sampleStart = options.sampleStart ?? this.sampleStart;
@@ -215,6 +334,7 @@ export class SampleEngine {
     this.carBassDb = options.carAudioTuning?.bassDb ?? this.carBassDb;
     this.carPresenceDb = options.carAudioTuning?.presenceDb ?? this.carPresenceDb;
     this.rpmLayers = normalizeRpmLayers(options.rpmLayers);
+    this.currentRpm = options.initialRpm ?? this.rpmLayers[0]?.anchorRpm ?? 0;
 
     const legacyLoopUrls = options.loadUrl && options.coastUrl ? [options.loadUrl, options.coastUrl] : [];
     const continuousUrls = this.rpmLayers.length > 0
@@ -225,21 +345,21 @@ export class SampleEngine {
           ? [options.url]
           : [];
     if (continuousUrls.length === 0) throw new Error('没有可用的发动机录音');
-    const urls = [...new Set([...continuousUrls, ...(options.throttleTransient ? [options.throttleTransient.url] : [])])];
+    const urls = collectEngineAudioUrls({ ...options, rpmLayers: this.rpmLayers });
+    const immediateUrls = this.rpmLayers.length > 0
+      ? collectInitialAudioUrls({ ...options, rpmLayers: this.rpmLayers })
+      : urls;
 
     const abortController = new AbortController();
     this.abortController = abortController;
-    const responses = await Promise.all(urls.map((url) => fetch(url, { signal: abortController.signal })));
-    this.ensureActive();
-    if (responses.some((response) => !response.ok)) throw new Error('无法加载发动机录音');
-    const buffers = await Promise.all(responses.map(async (response) => context.decodeAudioData(await response.arrayBuffer())));
+    const buffers = await Promise.all(immediateUrls.map((url) => waitForAbort(loadDecodedAudio(context, url), abortController.signal)));
     this.ensureActive();
     this.abortController = null;
     this.buffer = buffers[0];
     await context.resume();
     this.ensureActive();
 
-    const bufferByUrl = new Map(urls.map((url, index) => [url, buffers[index]]));
+    const bufferByUrl = new Map(immediateUrls.map((url, index) => [url, buffers[index]]));
     this.throttleTransientBuffer = options.throttleTransient ? bufferByUrl.get(options.throttleTransient.url) ?? null : null;
     this.throttleTransientGain = decibelsToGain(options.throttleTransient?.trimDb ?? -8);
     this.throttleTransientStartOffset = options.throttleTransient?.startOffsetSeconds ?? 0;
@@ -316,25 +436,13 @@ export class SampleEngine {
         loopBus.connect(master);
       }
       this.rpmLoopBus = loopBus;
-      this.rpmLayers.forEach((layer) => {
-        const source = context.createBufferSource();
-        const gain = context.createGain();
-        source.buffer = bufferByUrl.get(layer.url) ?? null;
-        source.loop = true;
-        gain.gain.value = 0.0001;
-        if (layer.lowpassHz) {
-          const lowpass = context.createBiquadFilter();
-          lowpass.type = 'lowpass';
-          lowpass.frequency.value = layer.lowpassHz;
-          lowpass.Q.value = 0.6;
-          source.connect(lowpass).connect(gain).connect(loopBus);
-        } else {
-          source.connect(gain).connect(loopBus);
-        }
-        source.start();
-        this.loopSources.push(source);
-        this.loopGains.push(gain);
+      this.loopSources = this.rpmLayers.map(() => null);
+      this.loopGains = this.rpmLayers.map(() => null);
+      this.rpmLayers.forEach((layer, index) => {
+        const buffer = bufferByUrl.get(layer.url);
+        if (buffer) this.attachRpmLayer(context, index, buffer);
       });
+      void this.loadRemainingRpmLayers(context, bufferByUrl);
     } else if (legacyLoopUrls.length > 0) {
       buffers.forEach((buffer, index) => {
         const source = context.createBufferSource();
@@ -357,6 +465,7 @@ export class SampleEngine {
 
   setDynamics(rpm: number, redline: number, load: number) {
     if (!this.context || !this.filter) return;
+    this.currentRpm = rpm;
     this.rpmRatio = clamp(rpm / redline, 0, 1);
     this.load = clamp(load, 0, 1);
 
@@ -374,8 +483,8 @@ export class SampleEngine {
     if (this.rpmLayers.length > 0 && this.rpmLoopBus) {
       const mix = resolveRpmLayerMix(rpm, this.rpmLayers);
       mix.forEach((layer, index) => {
-        this.loopSources[index].playbackRate.setTargetAtTime(layer.playbackRate, now, 0.04);
-        this.loopGains[index].gain.setTargetAtTime(Math.max(0.0001, layer.gain), now, 0.05);
+        this.loopSources[index]?.playbackRate.setTargetAtTime(layer.playbackRate, now, 0.04);
+        this.loopGains[index]?.gain.setTargetAtTime(Math.max(0.0001, layer.gain), now, 0.05);
       });
       const baseGain = this.carAudio ? 0.68 : 0.74;
       const loadGain = this.carAudio ? 0.2 : 0.22;
@@ -387,16 +496,16 @@ export class SampleEngine {
       const minimumRate = this.carAudio ? 0.38 : 0.32;
       const maximumRate = this.carAudio ? 1.42 : 1.55;
       const playbackRate = clamp(rpm / this.anchorRpm, minimumRate, maximumRate);
-      this.loopSources.forEach((source) => source.playbackRate.setTargetAtTime(playbackRate, now, 0.06));
+      this.loopSources.forEach((source) => source?.playbackRate.setTargetAtTime(playbackRate, now, 0.06));
       if (this.loopSources.length === 1) {
         const baseGain = this.carAudio ? 0.58 : 0.76;
         const loadGain = this.carAudio ? 0.2 : 0.22;
-        this.loopGains[0].gain.setTargetAtTime(baseGain + Math.sqrt(this.load) * loadGain, now, 0.06);
+        this.loopGains[0]?.gain.setTargetAtTime(baseGain + Math.sqrt(this.load) * loadGain, now, 0.06);
       } else {
         const loadGain = this.carAudio ? 0.78 : 0.9;
         const coastGain = this.carAudio ? 0.58 : 0.68;
-        this.loopGains[0].gain.setTargetAtTime(0.04 + Math.sqrt(this.load) * loadGain, now, 0.05);
-        this.loopGains[1].gain.setTargetAtTime(0.04 + Math.sqrt(1 - this.load) * coastGain, now, 0.08);
+        this.loopGains[0]?.gain.setTargetAtTime(0.04 + Math.sqrt(this.load) * loadGain, now, 0.05);
+        this.loopGains[1]?.gain.setTargetAtTime(0.04 + Math.sqrt(1 - this.load) * coastGain, now, 0.08);
       }
     }
   }
@@ -438,7 +547,10 @@ export class SampleEngine {
 
     const context = this.context;
     const master = this.master;
-    const sources = [...this.loopSources, ...this.throttleTransientVoices.map((voice) => voice.source)];
+    const sources = [
+      ...this.loopSources.filter((source): source is AudioBufferSourceNode => source !== null),
+      ...this.throttleTransientVoices.map((voice) => voice.source),
+    ];
     this.context = null;
     this.master = null;
     this.filter = null;
@@ -452,15 +564,9 @@ export class SampleEngine {
     this.throttleTransientStartOffset = 0;
     this.throttleTransientVoices = [];
     this.throttleTransientGate = createThrottleTransientGate();
+    this.currentRpm = 0;
     if (!context || context.state === 'closed') return;
-
-    const closeContext = () => {
-      if (context.state !== 'closed') void context.close().catch(() => undefined);
-    };
-    if (!master) {
-      closeContext();
-      return;
-    }
+    if (!master) return;
 
     const now = context.currentTime;
     master.gain.cancelAndHoldAtTime(now);
@@ -472,7 +578,44 @@ export class SampleEngine {
         // A source can already be stopped while a rapid profile switch is settling.
       }
     });
-    window.setTimeout(closeContext, 260);
+    window.setTimeout(() => {
+      sources.forEach((source) => source.disconnect());
+      master.disconnect();
+    }, 260);
+  }
+
+  private attachRpmLayer(context: AudioContext, index: number, buffer: AudioBuffer) {
+    const layer = this.rpmLayers[index];
+    const loopBus = this.rpmLoopBus;
+    if (!layer || !loopBus || this.stopped || this.context !== context || this.loopSources[index]) return;
+
+    const source = context.createBufferSource();
+    const gain = context.createGain();
+    const initialMix = resolveRpmLayerMix(this.currentRpm || layer.anchorRpm, this.rpmLayers)[index];
+    source.buffer = buffer;
+    source.loop = true;
+    source.playbackRate.value = initialMix.playbackRate;
+    gain.gain.value = Math.max(0.0001, initialMix.gain);
+    if (layer.lowpassHz) {
+      const lowpass = context.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = layer.lowpassHz;
+      lowpass.Q.value = 0.6;
+      source.connect(lowpass).connect(gain).connect(loopBus);
+    } else {
+      source.connect(gain).connect(loopBus);
+    }
+    source.start();
+    this.loopSources[index] = source;
+    this.loopGains[index] = gain;
+  }
+
+  private async loadRemainingRpmLayers(context: AudioContext, loadedBuffers: Map<string, AudioBuffer>) {
+    await Promise.allSettled(this.rpmLayers.map(async (layer, index) => {
+      if (loadedBuffers.has(layer.url)) return;
+      const buffer = await loadDecodedAudio(context, layer.url);
+      this.attachRpmLayer(context, index, buffer);
+    }));
   }
 
   private ensureActive() {

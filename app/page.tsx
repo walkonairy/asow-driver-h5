@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { ChevronDown, ChevronUp, Gauge, LocateFixed, Radio, Volume2 } from 'lucide-react';
 import { applySimulationBrake, drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '@/lib/driving-model';
 import { GpsSpeedTracker } from '@/lib/gps-speed-tracker';
-import { SampleEngine, type CarAudioTuning, type RpmLoopLayer, type RpmLoopTuning, type ThrottleTransient } from '@/lib/sample-engine';
+import { preloadEngineAudio, SampleEngine, type CarAudioTuning, type RpmLoopLayer, type RpmLoopTuning, type SampleEngineOptions, type ThrottleTransient } from '@/lib/sample-engine';
 
 type EngineProfile = {
   id: string;
@@ -30,8 +30,9 @@ type EngineProfile = {
 
 const publicPath = '/driver';
 const premiumAudioPath = `${publicPath}/audio/premium-demo`;
+const featuredProfileOrder = ['lfa-v10', 'r8-v10', 'wrx-flat4', 'cayenne-v8', 'camaro-zl1-v8', 'viper-gts-v10', 'rx8-rotary', 'macan-v6', 'a4-20t'];
 
-const profiles: EngineProfile[] = [
+const profiles: EngineProfile[] = ([
   { id: 'v8', name: '意大利 V8 风格', subtitle: '高转 · 双循环负载', model: '高转 V8 原型', cylinders: 8, idle: 850, redline: 9000, topSpeed: 315, audioUrl: `${publicPath}/audio/v8-ferrari.ogg`, sampleStart: 0.1, sampleEnd: 0.86, loadUrl: `${publicPath}/audio/free-demo/v8-load.wav`, coastUrl: `${publicPath}/audio/free-demo/v8-coast.wav`, anchorRpm: 5570 },
   { id: 'flat6', name: '德国 Flat-6 风格', subtitle: '金属 · 双循环负载', model: '水平对置原型', cylinders: 6, idle: 900, redline: 8400, topSpeed: 305, audioUrl: `${publicPath}/audio/flat6-porsche.ogg`, sampleStart: 0.09, sampleEnd: 0.84, loadUrl: `${publicPath}/audio/free-demo/flat6-load.wav`, coastUrl: `${publicPath}/audio/free-demo/flat6-coast.wav`, anchorRpm: 5500 },
   { id: 'gt-v8', name: '美式 GT V8', subtitle: '浑厚 · 大排量脉冲', model: 'FMC GT4 风格', cylinders: 8, idle: 780, redline: 7000, topSpeed: 310, audioUrl: `${publicPath}/audio/free-demo/sc-fmc-gt4.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-fmc-gt4.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-fmc-gt4.wav`, anchorRpm: 5000 },
@@ -145,7 +146,12 @@ const profiles: EngineProfile[] = [
     rpmLoopTuning: { highpassHz: 55, mudDb: -2, presenceDb: 0.3 },
     throttleTransient: { url: `${premiumAudioPath}/a4-20t-throttle-derived.wav`, trimDb: -7.5 },
   },
-];
+] satisfies EngineProfile[]).sort((left, right) => {
+  const leftIndex = featuredProfileOrder.indexOf(left.id);
+  const rightIndex = featuredProfileOrder.indexOf(right.id);
+  const fallbackIndex = featuredProfileOrder.length;
+  return (leftIndex < 0 ? fallbackIndex : leftIndex) - (rightIndex < 0 ? fallbackIndex : rightIndex);
+});
 
 const PROFILE_STORAGE_KEY = 'asow-driver-profile';
 const GEARBOX_STORAGE_KEY = 'asow-driver-gearbox';
@@ -153,6 +159,23 @@ const GEARBOX_STORAGE_KEY = 'asow-driver-gearbox';
 function moveTowards(current: number, target: number, maximumDelta: number) {
   if (Math.abs(target - current) <= maximumDelta) return target;
   return current + Math.sign(target - current) * maximumDelta;
+}
+
+function createEngineOptions(profile: EngineProfile, initialRpm?: number, carAudio = false): SampleEngineOptions {
+  return {
+    url: profile.audioUrl,
+    sampleStart: profile.sampleStart,
+    sampleEnd: profile.sampleEnd,
+    loadUrl: profile.loadUrl,
+    coastUrl: profile.coastUrl,
+    anchorRpm: profile.anchorRpm,
+    rpmLayers: profile.rpmLayers,
+    carAudio,
+    carAudioTuning: profile.carAudioTuning,
+    rpmLoopTuning: profile.rpmLoopTuning,
+    throttleTransient: profile.throttleTransient,
+    initialRpm,
+  };
 }
 
 export default function Home() {
@@ -182,6 +205,7 @@ export default function Home() {
   const shiftingRef = useRef(false);
   const shiftCooldownRef = useRef(0);
   const shiftTimerRef = useRef<number | null>(null);
+  const preloadTimerRef = useRef<number | null>(null);
   const audioRequestRef = useRef(0);
   const gpsTrackerRef = useRef(new GpsSpeedTracker());
 
@@ -227,14 +251,17 @@ export default function Home() {
       pendingEngineRef.current?.stop();
       engineRef.current?.stop();
       if (shiftTimerRef.current !== null) window.clearTimeout(shiftTimerRef.current);
+      if (preloadTimerRef.current !== null) window.clearTimeout(preloadTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
+      let preferredProfile = profiles[0];
       try {
         const savedProfile = profiles.find((item) => item.id === window.localStorage.getItem(PROFILE_STORAGE_KEY));
         if (savedProfile) {
+          preferredProfile = savedProfile;
           activeProfileRef.current = savedProfile;
           setProfile(savedProfile);
           rpmRef.current = savedProfile.idle;
@@ -245,6 +272,7 @@ export default function Home() {
       } catch {
         // Device-local preferences are optional in restricted car browser modes.
       }
+      void preloadEngineAudio(createEngineOptions(preferredProfile, preferredProfile.idle));
       setPreferencesReady(true);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -411,20 +439,9 @@ export default function Home() {
     setAudioStatus('loading');
     const engine = new SampleEngine();
     pendingEngineRef.current = engine;
+    const initialRpm = drivetrainRpm(speedRef.current, gearRef.current, throttleRef.current, nextProfile, powerDemandRef.current);
     try {
-      await engine.start({
-        url: nextProfile.audioUrl,
-        sampleStart: nextProfile.sampleStart,
-        sampleEnd: nextProfile.sampleEnd,
-        loadUrl: nextProfile.loadUrl,
-        coastUrl: nextProfile.coastUrl,
-        anchorRpm: nextProfile.anchorRpm,
-        rpmLayers: nextProfile.rpmLayers,
-        carAudio: isCarBrowser(navigator.userAgent),
-        carAudioTuning: nextProfile.carAudioTuning,
-        rpmLoopTuning: nextProfile.rpmLoopTuning,
-        throttleTransient: nextProfile.throttleTransient,
-      });
+      await engine.start(createEngineOptions(nextProfile, initialRpm, isCarBrowser(navigator.userAgent)));
       if (request !== audioRequestRef.current || pendingEngineRef.current !== engine) {
         engine.stop();
         return;
@@ -440,6 +457,13 @@ export default function Home() {
       setRpm(nextRpm);
       setRunning(true);
       setAudioStatus('ready');
+      const profileIndex = profiles.findIndex((item) => item.id === nextProfile.id);
+      const followingProfile = profiles[(profileIndex + 1) % profiles.length];
+      if (preloadTimerRef.current !== null) window.clearTimeout(preloadTimerRef.current);
+      preloadTimerRef.current = window.setTimeout(() => {
+        preloadTimerRef.current = null;
+        void preloadEngineAudio(createEngineOptions(followingProfile, followingProfile.idle));
+      }, 1500);
     } catch {
       engine.stop();
       if (request === audioRequestRef.current) {
