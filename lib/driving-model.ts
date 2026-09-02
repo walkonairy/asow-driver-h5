@@ -14,8 +14,18 @@ function rawDrivetrainRpm(speed: number, gear: number, throttle: number, profile
   return coupledRpm + launchSlip;
 }
 
-export function drivetrainRpm(speed: number, gear: number, throttle: number, profile: DrivetrainProfile) {
-  return Math.max(profile.idle, Math.min(profile.redline, rawDrivetrainRpm(speed, gear, throttle, profile)));
+export function updatePowerDemand(currentDemand: number, accelerationMs2: number, deltaSeconds: number) {
+  const targetDemand = Math.max(0, Math.min(1, (accelerationMs2 - 0.8) / 6.2));
+  const timeConstant = targetDemand > currentDemand ? 0.1 : accelerationMs2 < -0.8 ? 0.12 : 0.75;
+  const response = 1 - Math.exp(-Math.max(0, deltaSeconds) / timeConstant);
+  return currentDemand + (targetDemand - currentDemand) * response;
+}
+
+export function drivetrainRpm(speed: number, gear: number, throttle: number, profile: DrivetrainProfile, powerDemand = 0) {
+  const demand = Math.max(0, Math.min(1, powerDemand));
+  const throttleRatio = Math.max(0, Math.min(1, throttle / 100));
+  const accelerationBoost = profile.redline * 0.22 * demand * (0.5 + throttleRatio * 0.5);
+  return Math.max(profile.idle, Math.min(profile.redline, rawDrivetrainRpm(speed, gear, throttle, profile) + accelerationBoost));
 }
 
 export function applySimulationBrake(speed: number) {

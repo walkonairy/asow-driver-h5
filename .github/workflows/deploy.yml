@@ -34,6 +34,9 @@ jobs:
       - name: Check source
         run: npx oxlint app lib next.config.ts
 
+      - name: Run tests
+        run: node --test tests/*.test.mjs
+
       - name: Build production release
         run: npm run build
 
@@ -93,6 +96,48 @@ jobs:
           paths.add("/driver/favicon.svg");
           paths.add("/driver/og.png");
           paths.add("/driver/audio/v8-ferrari.ogg");
+          for (const file of [
+            "lfa-v10-idle.wav",
+            "lfa-v10-throttle.wav",
+            "lfa-v10-2000.wav",
+            "lfa-v10-8000.wav",
+            "r8-v10-idle.wav",
+            "r8-v10-throttle.wav",
+            "r8-v10-3300.wav",
+            "r8-v10-6000-derived.wav",
+            "wrx-boxer-idle.wav",
+            "wrx-boxer-throttle.wav",
+            "wrx-boxer-2000.wav",
+            "wrx-5000.wav",
+            "wrx-6000.wav",
+            "cayenne-v8-idle.wav",
+            "cayenne-v8-throttle.wav",
+            "cayenne-v8-2000.wav",
+            "cayenne-v8-5000.wav",
+            "camaro-zl1-idle.wav",
+            "camaro-zl1-throttle.wav",
+            "camaro-zl1-1950.wav",
+            "camaro-zl1-3720.wav",
+            "camaro-zl1-4990.wav",
+            "viper-gts-idle.wav",
+            "viper-gts-throttle.wav",
+            "viper-gts-2180.wav",
+            "viper-gts-4000.wav",
+            "rx8-rotary-idle-derived.wav",
+            "rx8-rotary-throttle-derived.wav",
+            "rx8-rotary-4275.wav",
+            "rx8-rotary-5020.wav",
+            "macan-v6-idle-derived.wav",
+            "macan-v6-throttle-derived.wav",
+            "macan-v6-2100.wav",
+            "macan-v6-4500-derived.wav",
+            "a4-20t-idle-derived.wav",
+            "a4-20t-throttle-derived.wav",
+            "a4-20t-2200-derived.wav",
+            "a4-20t-4830.wav",
+          ]) {
+            paths.add(`/driver/audio/premium-demo/${file}`);
+          }
           if (paths.size < 4) throw new Error("No generated assets found in page HTML");
           const failures = [];
           for (const path of paths) {

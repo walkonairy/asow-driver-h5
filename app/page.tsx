@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ChevronDown, ChevronUp, Gauge, LocateFixed, Radio, Volume2 } from 'lucide-react';
-import { applySimulationBrake, drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking } from '@/lib/driving-model';
+import { applySimulationBrake, drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '@/lib/driving-model';
 import { GpsSpeedTracker } from '@/lib/gps-speed-tracker';
-import { SampleEngine } from '@/lib/sample-engine';
+import { SampleEngine, type CarAudioTuning, type RpmLoopLayer, type RpmLoopTuning, type ThrottleTransient } from '@/lib/sample-engine';
 
 type EngineProfile = {
   id: string;
@@ -12,6 +12,7 @@ type EngineProfile = {
   subtitle: string;
   model: string;
   cylinders: number;
+  engineType?: string;
   idle: number;
   redline: number;
   audioUrl: string;
@@ -20,10 +21,15 @@ type EngineProfile = {
   loadUrl?: string;
   coastUrl?: string;
   anchorRpm?: number;
+  rpmLayers?: readonly RpmLoopLayer[];
+  carAudioTuning?: CarAudioTuning;
+  rpmLoopTuning?: RpmLoopTuning;
+  throttleTransient?: ThrottleTransient;
   topSpeed: number;
 };
 
 const publicPath = '/driver';
+const premiumAudioPath = `${publicPath}/audio/premium-demo`;
 
 const profiles: EngineProfile[] = [
   { id: 'v8', name: '意大利 V8 风格', subtitle: '高转 · 双循环负载', model: '高转 V8 原型', cylinders: 8, idle: 850, redline: 9000, topSpeed: 315, audioUrl: `${publicPath}/audio/v8-ferrari.ogg`, sampleStart: 0.1, sampleEnd: 0.86, loadUrl: `${publicPath}/audio/free-demo/v8-load.wav`, coastUrl: `${publicPath}/audio/free-demo/v8-coast.wav`, anchorRpm: 5570 },
@@ -33,6 +39,112 @@ const profiles: EngineProfile[] = [
   { id: 'british-v6', name: '英伦双涡轮 V6', subtitle: '低沉 · 涡轮扭矩感', model: 'Lynx 220 风格', cylinders: 6, idle: 750, redline: 7200, topSpeed: 340, audioUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-lynx-220.wav`, anchorRpm: 4800 },
   { id: 'classic-flat6', name: '经典后置六缸', subtitle: '粗粝 · 老派机械感', model: 'Boxer 96 风格', cylinders: 6, idle: 820, redline: 7800, topSpeed: 290, audioUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, coastUrl: `${publicPath}/audio/free-demo/sc-boxer-96.wav`, anchorRpm: 5200 },
   { id: 'formula-v10', name: '方程式 V10', subtitle: '尖锐 · 万转竞赛声线', model: '3.0L V10 原型', cylinders: 10, idle: 5000, redline: 19000, topSpeed: 360, audioUrl: `${publicPath}/audio/free-demo/f1v10.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/f1v10.wav`, coastUrl: `${publicPath}/audio/free-demo/f1v10.wav`, anchorRpm: 12250 },
+  {
+    id: 'lfa-v10', name: 'LFA 4.8 V10', subtitle: '机械怠速 · 三段 V10 循环', model: 'Lexus LFA 4.8 V10', cylinders: 10,
+    idle: 1000, redline: 9000, topSpeed: 325, audioUrl: `${premiumAudioPath}/lfa-v10-2000.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/lfa-v10-idle.wav`, anchorRpm: 800, trimDb: 6, playbackRate: [0.9, 2.3], lowpassHz: 2400 },
+      { url: `${premiumAudioPath}/lfa-v10-2000.wav`, anchorRpm: 2000, trimDb: 2, playbackRate: [0.68, 1.7], crossfadeFromPreviousRpm: [1250, 1450] },
+      { url: `${premiumAudioPath}/lfa-v10-8000.wav`, anchorRpm: 8000, trimDb: -3.3, playbackRate: [0.42, 1.25], crossfadeFromPreviousRpm: [3000, 3500] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 12500, bassDb: 0.5, presenceDb: -1.2 },
+    throttleTransient: { url: `${premiumAudioPath}/lfa-v10-throttle.wav`, trimDb: -8, startOffsetSeconds: 0.15 },
+  },
+  {
+    id: 'r8-v10', name: 'Audi R8 5.2 V10', subtitle: '真实怠速 · 同车 V10 机械循环', model: 'Audi R8 2017 5.2 V10', cylinders: 10,
+    idle: 800, redline: 8700, topSpeed: 330, audioUrl: `${premiumAudioPath}/r8-v10-3300.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/r8-v10-idle.wav`, anchorRpm: 800, trimDb: 6, playbackRate: [0.9, 2.45], lowpassHz: 2600 },
+      { url: `${premiumAudioPath}/r8-v10-3300.wav`, anchorRpm: 3300, playbackRate: [0.5, 1.65], crossfadeFromPreviousRpm: [1600, 1950] },
+      { url: `${premiumAudioPath}/r8-v10-6000-derived.wav`, anchorRpm: 6000, playbackRate: [0.75, 1.48], crossfadeFromPreviousRpm: [4600, 5200] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 12500, bassDb: 0.3, presenceDb: -1.3 },
+    rpmLoopTuning: { highpassHz: 55, mudDb: -2, presenceDb: 0.8 },
+    throttleTransient: { url: `${premiumAudioPath}/r8-v10-throttle.wav`, trimDb: -8, startOffsetSeconds: 0.15 },
+  },
+  {
+    id: 'wrx-flat4', name: 'WRX 水平对置四缸', subtitle: '机械怠速 · 四段水平对置', model: 'Subaru Impreza WRX', cylinders: 4,
+    idle: 750, redline: 7000, topSpeed: 250, audioUrl: `${premiumAudioPath}/wrx-boxer-2000.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/wrx-boxer-idle.wav`, anchorRpm: 700, trimDb: 6, playbackRate: [0.85, 2.1], lowpassHz: 2600 },
+      { url: `${premiumAudioPath}/wrx-boxer-2000.wav`, anchorRpm: 2000, trimDb: 0.2, playbackRate: [0.68, 1.5], crossfadeFromPreviousRpm: [1250, 1450] },
+      { url: `${premiumAudioPath}/wrx-5000.wav`, anchorRpm: 5000, trimDb: -0.9, playbackRate: [0.5, 1.4], crossfadeFromPreviousRpm: [2200, 2800] },
+      { url: `${premiumAudioPath}/wrx-6000.wav`, anchorRpm: 6000, trimDb: -2.2, playbackRate: [0.65, 1.3], crossfadeFromPreviousRpm: [5000, 5600] },
+    ],
+    rpmLoopTuning: { highpassHz: 55, mudDb: -2.5, presenceDb: 1.2 },
+    throttleTransient: { url: `${premiumAudioPath}/wrx-boxer-throttle.wav`, trimDb: -5, startOffsetSeconds: 0.22 },
+  },
+  {
+    id: 'cayenne-v8', name: 'Cayenne 4.8 V8', subtitle: '机械怠速 · 三段 V8 循环', model: 'Porsche Cayenne 4.8 V8', cylinders: 8,
+    idle: 700, redline: 6800, topSpeed: 275, audioUrl: `${premiumAudioPath}/cayenne-v8-2000.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/cayenne-v8-idle.wav`, anchorRpm: 600, trimDb: 6, playbackRate: [0.9, 2.3], lowpassHz: 2400 },
+      { url: `${premiumAudioPath}/cayenne-v8-2000.wav`, anchorRpm: 2000, trimDb: 8.8, playbackRate: [0.68, 1.55], crossfadeFromPreviousRpm: [1250, 1450] },
+      { url: `${premiumAudioPath}/cayenne-v8-5000.wav`, anchorRpm: 5000, trimDb: -3.7, playbackRate: [0.55, 1.4], crossfadeFromPreviousRpm: [2400, 3100] },
+    ],
+    throttleTransient: { url: `${premiumAudioPath}/cayenne-v8-throttle.wav`, trimDb: -8 },
+  },
+  {
+    id: 'camaro-zl1-v8', name: 'Camaro ZL1 V8', subtitle: '真实怠速 · 四段美式机械循环', model: 'Chevrolet Camaro ZL1 2014', cylinders: 8,
+    idle: 800, redline: 6500, topSpeed: 296, audioUrl: `${premiumAudioPath}/camaro-zl1-1950.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/camaro-zl1-idle.wav`, anchorRpm: 800, trimDb: 6, playbackRate: [0.88, 2.3], lowpassHz: 2600 },
+      { url: `${premiumAudioPath}/camaro-zl1-1950.wav`, anchorRpm: 1950, playbackRate: [0.68, 1.75], crossfadeFromPreviousRpm: [1250, 1450] },
+      { url: `${premiumAudioPath}/camaro-zl1-3720.wav`, anchorRpm: 3720, playbackRate: [0.68, 1.55], crossfadeFromPreviousRpm: [2500, 2900] },
+      { url: `${premiumAudioPath}/camaro-zl1-4990.wav`, anchorRpm: 4990, playbackRate: [0.72, 1.4], crossfadeFromPreviousRpm: [4000, 4500] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 11000, bassDb: 1.2, presenceDb: -1.4 },
+    rpmLoopTuning: { highpassHz: 45, mudDb: -1, presenceDb: 0.6 },
+    throttleTransient: { url: `${premiumAudioPath}/camaro-zl1-throttle.wav`, trimDb: -2.5, startOffsetSeconds: 0.03 },
+  },
+  {
+    id: 'viper-gts-v10', name: 'Viper GTS V10', subtitle: '真实怠速 · 三段大排量自然吸气', model: 'Dodge Viper GTS 2014', cylinders: 10,
+    idle: 800, redline: 6400, topSpeed: 332, audioUrl: `${premiumAudioPath}/viper-gts-2180.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/viper-gts-idle.wav`, anchorRpm: 800, trimDb: 6, playbackRate: [0.88, 2.3], lowpassHz: 2500 },
+      { url: `${premiumAudioPath}/viper-gts-2180.wav`, anchorRpm: 2180, playbackRate: [0.65, 1.65], crossfadeFromPreviousRpm: [1300, 1550] },
+      { url: `${premiumAudioPath}/viper-gts-4000.wav`, anchorRpm: 4000, playbackRate: [0.68, 1.65], crossfadeFromPreviousRpm: [2800, 3300] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 10500, bassDb: 1.5, presenceDb: -1.8 },
+    rpmLoopTuning: { highpassHz: 45, mudDb: -1, presenceDb: 0.5 },
+    throttleTransient: { url: `${premiumAudioPath}/viper-gts-throttle.wav`, trimDb: -8, startOffsetSeconds: 0.03 },
+  },
+  {
+    id: 'rx8-rotary', name: 'RX-8 双转子', subtitle: '衍生低转 · 双段真实转子循环', model: 'Mazda RX-8 RENESIS', cylinders: 2, engineType: '双转子',
+    idle: 900, redline: 9000, topSpeed: 235, audioUrl: `${premiumAudioPath}/rx8-rotary-4275.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/rx8-rotary-idle-derived.wav`, anchorRpm: 900, trimDb: 6, playbackRate: [0.85, 2.3], lowpassHz: 2500 },
+      { url: `${premiumAudioPath}/rx8-rotary-4275.wav`, anchorRpm: 4275, playbackRate: [0.43, 1.35], crossfadeFromPreviousRpm: [1800, 2050] },
+      { url: `${premiumAudioPath}/rx8-rotary-5020.wav`, anchorRpm: 5020, playbackRate: [0.75, 1.8], crossfadeFromPreviousRpm: [4450, 4750] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 13000, bassDb: -0.5, presenceDb: -1 },
+    rpmLoopTuning: { highpassHz: 75, mudDb: -2, presenceDb: 0.8 },
+    throttleTransient: { url: `${premiumAudioPath}/rx8-rotary-throttle-derived.wav`, trimDb: -9 },
+  },
+  {
+    id: 'macan-v6', name: 'Macan S 3.0 V6', subtitle: '衍生低转 · 三段双涡轮机械循环', model: 'Porsche Macan S 3.0 V6', cylinders: 6,
+    idle: 700, redline: 6800, topSpeed: 254, audioUrl: `${premiumAudioPath}/macan-v6-2100.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/macan-v6-idle-derived.wav`, anchorRpm: 700, trimDb: 6, playbackRate: [0.9, 2.3], lowpassHz: 2400 },
+      { url: `${premiumAudioPath}/macan-v6-2100.wav`, anchorRpm: 2100, playbackRate: [0.65, 1.75], crossfadeFromPreviousRpm: [1250, 1450] },
+      { url: `${premiumAudioPath}/macan-v6-4500-derived.wav`, anchorRpm: 4500, trimDb: -0.5, playbackRate: [0.65, 1.52], crossfadeFromPreviousRpm: [2800, 3400] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 10000, bassDb: 1, presenceDb: -1.8 },
+    rpmLoopTuning: { highpassHz: 48, mudDb: -1.5, presenceDb: 0.3 },
+    throttleTransient: { url: `${premiumAudioPath}/macan-v6-throttle-derived.wav`, trimDb: -7 },
+  },
+  {
+    id: 'a4-20t', name: 'Audi A4 2.0T', subtitle: '衍生低转 · 三段涡轮四缸循环', model: 'Audi A4 Allroad 2.0 TFSI', cylinders: 4,
+    idle: 800, redline: 6500, topSpeed: 230, audioUrl: `${premiumAudioPath}/a4-20t-2200-derived.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${premiumAudioPath}/a4-20t-idle-derived.wav`, anchorRpm: 800, trimDb: 6, playbackRate: [0.85, 2.2], lowpassHz: 2400 },
+      { url: `${premiumAudioPath}/a4-20t-2200-derived.wav`, anchorRpm: 2200, playbackRate: [0.65, 1.7], crossfadeFromPreviousRpm: [1350, 1600] },
+      { url: `${premiumAudioPath}/a4-20t-4830.wav`, anchorRpm: 4830, playbackRate: [0.62, 1.4], crossfadeFromPreviousRpm: [3000, 3600] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 10000, bassDb: 0.5, presenceDb: -1.7 },
+    rpmLoopTuning: { highpassHz: 55, mudDb: -2, presenceDb: 0.3 },
+    throttleTransient: { url: `${premiumAudioPath}/a4-20t-throttle-derived.wav`, trimDb: -7.5 },
+  },
 ];
 
 const PROFILE_STORAGE_KEY = 'asow-driver-profile';
@@ -50,6 +162,7 @@ export default function Home() {
   const [acceleratorPressed, setAcceleratorPressed] = useState(false);
   const [brakePressed, setBrakePressed] = useState(false);
   const [throttle, setThrottle] = useState(0);
+  const [powerDemand, setPowerDemand] = useState(0);
   const [speed, setSpeed] = useState(0);
   const [rpm, setRpm] = useState(profile.idle);
   const [gear, setGear] = useState(1);
@@ -59,7 +172,10 @@ export default function Home() {
   const [gpsLabel, setGpsLabel] = useState('GPS 关闭');
   const [preferencesReady, setPreferencesReady] = useState(false);
   const engineRef = useRef<SampleEngine | null>(null);
+  const pendingEngineRef = useRef<SampleEngine | null>(null);
+  const activeProfileRef = useRef(profile);
   const throttleRef = useRef(0);
+  const powerDemandRef = useRef(0);
   const speedRef = useRef(0);
   const gearRef = useRef(1);
   const rpmRef = useRef(profile.idle);
@@ -80,6 +196,8 @@ export default function Home() {
       return false;
     }
     gpsTrackerRef.current.reset();
+    powerDemandRef.current = 0;
+    setPowerDemand(0);
     setAcceleratorPressed(false);
     setBrakePressed(false);
     setGpsActive(true);
@@ -105,6 +223,8 @@ export default function Home() {
       document.removeEventListener('visibilitychange', recoverAudio);
       window.removeEventListener('focus', recoverAudio);
       window.removeEventListener('pageshow', recoverAudio);
+      audioRequestRef.current += 1;
+      pendingEngineRef.current?.stop();
       engineRef.current?.stop();
       if (shiftTimerRef.current !== null) window.clearTimeout(shiftTimerRef.current);
     };
@@ -115,6 +235,7 @@ export default function Home() {
       try {
         const savedProfile = profiles.find((item) => item.id === window.localStorage.getItem(PROFILE_STORAGE_KEY));
         if (savedProfile) {
+          activeProfileRef.current = savedProfile;
           setProfile(savedProfile);
           rpmRef.current = savedProfile.idle;
           setRpm(savedProfile.idle);
@@ -216,8 +337,10 @@ export default function Home() {
     const timer = window.setInterval(() => {
       let nextSpeed = speedRef.current;
       let nextThrottle = throttleRef.current;
+      let nextAcceleration = 0;
 
       if (!gpsActive) {
+        const previousSpeed = nextSpeed;
         if (brakePressed) {
           nextThrottle = Math.max(0, nextThrottle - 12);
           nextSpeed = applySimulationBrake(nextSpeed);
@@ -226,6 +349,7 @@ export default function Home() {
           const acceleration = Math.max(0.42, 1.2 - nextSpeed / 380);
           nextSpeed = acceleratorPressed ? Math.min(profile.topSpeed, nextSpeed + acceleration) : Math.max(0, nextSpeed - 0.48);
         }
+        nextAcceleration = (nextSpeed - previousSpeed) / 3.6 / 0.04;
         throttleRef.current = nextThrottle;
         speedRef.current = nextSpeed;
         setThrottle(nextThrottle);
@@ -234,6 +358,7 @@ export default function Home() {
         const gpsDynamics = gpsTrackerRef.current.tick(0.04, Date.now());
         if (gpsDynamics.hasFix) {
           nextSpeed = gpsDynamics.audioSpeedKmh;
+          nextAcceleration = gpsDynamics.isStale ? 0 : gpsDynamics.accelerationMs2;
           nextThrottle = nextSpeed < 1 ? 0 : Math.max(0, Math.min(100, 10 + gpsDynamics.accelerationMs2 * 16));
           speedRef.current = nextSpeed;
           throttleRef.current = nextThrottle;
@@ -241,14 +366,20 @@ export default function Home() {
         }
       }
 
+      const nextPowerDemand = updatePowerDemand(powerDemandRef.current, nextAcceleration, 0.04);
+      powerDemandRef.current = nextPowerDemand;
+      setPowerDemand(nextPowerDemand);
+
       shiftCooldownRef.current = Math.max(0, shiftCooldownRef.current - 0.04);
       if (gearbox === 'auto' && !shiftingRef.current && shiftCooldownRef.current === 0) {
-        beginShift(selectAutomaticGear(nextSpeed, gearRef.current, nextThrottle, profile));
+        beginShift(selectAutomaticGear(nextSpeed, gearRef.current, Math.max(nextThrottle, nextPowerDemand * 100), profile));
       }
 
-      const targetRpm = drivetrainRpm(nextSpeed, gearRef.current, nextThrottle, profile);
+      const targetRpm = drivetrainRpm(nextSpeed, gearRef.current, nextThrottle, profile, nextPowerDemand);
       const currentRpm = rpmRef.current;
-      const rpmPerSecond = targetRpm > currentRpm ? (shiftingRef.current ? 12500 : 8200) : (shiftingRef.current ? 10500 : 5600);
+      const rpmPerSecond = targetRpm > currentRpm
+        ? (shiftingRef.current ? 12500 : 8200 + profile.redline * 0.45 * nextPowerDemand)
+        : (shiftingRef.current ? 10500 : 5600);
       const nextRpm = moveTowards(currentRpm, targetRpm, rpmPerSecond * 0.04);
       rpmRef.current = nextRpm;
       setRpm(nextRpm);
@@ -257,25 +388,29 @@ export default function Home() {
   }, [acceleratorPressed, brakePressed, gearbox, gpsActive, profile, running]);
 
   useEffect(() => {
-    engineRef.current?.setDynamics(rpm, profile.redline, shifting ? 0.04 : throttle / 100);
-  }, [profile.redline, rpm, shifting, throttle]);
+    engineRef.current?.setDynamics(rpm, profile.redline, shifting ? 0.04 : Math.max(throttle / 100, powerDemand * 0.95));
+  }, [powerDemand, profile.redline, rpm, shifting, throttle]);
 
   async function chooseProfile(nextProfile: EngineProfile) {
-    if (profile.id === nextProfile.id && running) return;
+    if (activeProfileRef.current.id === nextProfile.id && running) {
+      if (pendingEngineRef.current) {
+        audioRequestRef.current += 1;
+        pendingEngineRef.current.stop();
+        pendingEngineRef.current = null;
+      }
+      setAudioStatus('ready');
+      return;
+    }
     if (!gpsActive && isCarBrowser(navigator.userAgent)) startGps();
     const request = ++audioRequestRef.current;
-    engineRef.current?.stop();
-    engineRef.current = null;
+    pendingEngineRef.current?.stop();
+    const previousEngine = engineRef.current;
     setAcceleratorPressed(false);
     setBrakePressed(false);
-    setRunning(false);
+    setRunning(Boolean(previousEngine));
     setAudioStatus('loading');
-    setProfile(nextProfile);
-    const nextRpm = drivetrainRpm(speedRef.current, gearRef.current, throttleRef.current, nextProfile);
-    rpmRef.current = nextRpm;
-    setRpm(nextRpm);
     const engine = new SampleEngine();
-    engineRef.current = engine;
+    pendingEngineRef.current = engine;
     try {
       await engine.start({
         url: nextProfile.audioUrl,
@@ -284,18 +419,32 @@ export default function Home() {
         loadUrl: nextProfile.loadUrl,
         coastUrl: nextProfile.coastUrl,
         anchorRpm: nextProfile.anchorRpm,
+        rpmLayers: nextProfile.rpmLayers,
+        carAudio: isCarBrowser(navigator.userAgent),
+        carAudioTuning: nextProfile.carAudioTuning,
+        rpmLoopTuning: nextProfile.rpmLoopTuning,
+        throttleTransient: nextProfile.throttleTransient,
       });
-      if (request !== audioRequestRef.current) {
+      if (request !== audioRequestRef.current || pendingEngineRef.current !== engine) {
         engine.stop();
         return;
       }
-      engine.setDynamics(nextRpm, nextProfile.redline, throttleRef.current / 100);
+      const nextRpm = drivetrainRpm(speedRef.current, gearRef.current, throttleRef.current, nextProfile, powerDemandRef.current);
+      engine.setDynamics(nextRpm, nextProfile.redline, Math.max(throttleRef.current / 100, powerDemandRef.current * 0.95));
+      pendingEngineRef.current = null;
+      engineRef.current = engine;
+      activeProfileRef.current = nextProfile;
+      previousEngine?.stop();
+      setProfile(nextProfile);
+      rpmRef.current = nextRpm;
+      setRpm(nextRpm);
       setRunning(true);
       setAudioStatus('ready');
     } catch {
       engine.stop();
       if (request === audioRequestRef.current) {
-        engineRef.current = null;
+        pendingEngineRef.current = null;
+        setRunning(Boolean(previousEngine));
         setAudioStatus('error');
       }
     }
@@ -307,8 +456,10 @@ export default function Home() {
     setGpsLabel('GPS 关闭');
     speedRef.current = 0;
     throttleRef.current = 0;
+    powerDemandRef.current = 0;
     setSpeed(0);
     setThrottle(0);
+    setPowerDemand(0);
   }
 
   function toggleGps() {
@@ -319,6 +470,7 @@ export default function Home() {
   function pressAccelerator(event: ReactPointerEvent<HTMLButtonElement>) {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+    engineRef.current?.triggerThrottleTransient(1);
     setBrakePressed(false);
     setAcceleratorPressed(true);
   }
@@ -349,7 +501,7 @@ export default function Home() {
         <div className="drive-layout">
           <aside className="sound-rail" aria-labelledby="sound-rail-title">
             <div className="sound-rail-heading">
-              <div><span>7 种发动机性格</span><h2 id="sound-rail-title">选择驾驶声浪</h2></div>
+              <div><span>{profiles.length} 种发动机性格</span><h2 id="sound-rail-title">选择驾驶声浪</h2></div>
               <Radio aria-hidden="true" />
             </div>
             <p className="sound-rail-help">点按即可播放，行驶中也能随时切换。</p>
@@ -357,7 +509,7 @@ export default function Home() {
               {profiles.map((item) => (
                 <button key={item.id} className={`sound-option ${profile.id === item.id ? 'active' : ''}`} onClick={() => void chooseProfile(item)} aria-pressed={profile.id === item.id && running}>
                   <span className="sound-option-copy"><strong>{item.name}</strong><small>{item.subtitle}</small></span>
-                  <span className="sound-option-meta">{item.cylinders} 缸 · {Math.round(item.redline / 100) / 10}K</span>
+                  <span className="sound-option-meta">{item.engineType ?? `${item.cylinders} 缸`} · {Math.round(item.redline / 100) / 10}K</span>
                 </button>
               ))}
             </div>
@@ -396,6 +548,8 @@ export default function Home() {
                 onLostPointerCapture={() => setAcceleratorPressed(false)}
                 onKeyDown={(event) => {
                   if (event.key === ' ' || event.key === 'Enter') {
+                    event.preventDefault();
+                    if (!event.repeat) engineRef.current?.triggerThrottleTransient(1);
                     setBrakePressed(false);
                     setAcceleratorPressed(true);
                   }
