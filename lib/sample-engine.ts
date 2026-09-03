@@ -29,6 +29,11 @@ export type ThrottleTransient = {
 
 export type StartupSound = ThrottleTransient;
 
+export type MechanicalTuning = {
+  trimDb?: number;
+  speedBoost?: boolean;
+};
+
 export type SampleEngineOptions = {
   url?: string;
   sampleStart?: number;
@@ -40,10 +45,12 @@ export type SampleEngineOptions = {
   carAudio?: boolean;
   carAudioTuning?: CarAudioTuning;
   rpmLoopTuning?: RpmLoopTuning;
+  mechanicalTuning?: MechanicalTuning;
   throttleTransient?: ThrottleTransient;
   startupSound?: StartupSound;
   playStartupSound?: boolean;
   initialRpm?: number;
+  initialRpmLayerMode?: RpmLayerMode;
 };
 
 export type RpmLayerMix = {
@@ -56,6 +63,26 @@ export type RpmLayerLoadGains = {
   loadGain: number;
   coastGain: number;
 };
+
+export type RpmLayerMode = 'normal' | 'idle-high';
+
+export function resolveMechanicalGain(speedKmh: number, tuning: MechanicalTuning | undefined) {
+  if (!tuning) return 1;
+  let speedBoostDb = 0;
+  if (tuning.speedBoost) {
+    if (speedKmh <= 80) {
+      const progress = clamp((speedKmh - 10) / 10, 0, 1);
+      speedBoostDb = 1.5 * progress * progress * (3 - 2 * progress);
+    } else if (speedKmh <= 120) {
+      const progress = clamp((speedKmh - 80) / 40, 0, 1);
+      speedBoostDb = 1.5 + 1.5 * progress * progress * (3 - 2 * progress);
+    } else {
+      const progress = clamp((speedKmh - 120) / 60, 0, 1);
+      speedBoostDb = 3 + progress * progress * (3 - 2 * progress);
+    }
+  }
+  return decibelsToGain((tuning.trimDb ?? 0) + speedBoostDb);
+}
 
 export type ThrottleTransientGateState = {
   initialized: boolean;
@@ -217,7 +244,7 @@ function transitionRange(previous: RpmLoopLayer, current: RpmLoopLayer) {
   return [previous.anchorRpm + distance * 0.4, previous.anchorRpm + distance * 0.6] as const;
 }
 
-export function resolveRpmLayerMix(rpm: number, layers: readonly RpmLoopLayer[]): RpmLayerMix[] {
+export function resolveRpmLayerMix(rpm: number, layers: readonly RpmLoopLayer[], playbackRateScale = 1): RpmLayerMix[] {
   if (layers.length === 0) return [];
 
   const weights = layers.map(() => 0);
@@ -252,7 +279,37 @@ export function resolveRpmLayerMix(rpm: number, layers: readonly RpmLoopLayer[])
     return {
       weight: weights[index],
       gain: weights[index] * decibelsToGain(layer.trimDb ?? 0),
-      playbackRate: clamp(safeRpm / layer.anchorRpm, minimumRate, maximumRate),
+      playbackRate: clamp((safeRpm / layer.anchorRpm) * playbackRateScale, minimumRate, maximumRate),
+    };
+  });
+}
+
+export function resolveTrafficRpmLayerMix(rpm: number, speedKmh: number, layers: readonly RpmLoopLayer[], shifting = false): RpmLayerMix[] {
+  if (layers.length < 2) return resolveRpmLayerMix(rpm, layers, shifting ? 0.9 : 1);
+  const progress = clamp((speedKmh - 0.8) / 3.2, 0, 1);
+  const smoothProgress = progress * progress * (3 - 2 * progress);
+  const angle = smoothProgress * Math.PI / 2;
+  const safeRpm = Math.max(1, rpm);
+
+  return layers.map((layer, index) => {
+    const [minimumRate, maximumRate] = layer.playbackRate ?? [0.38, 1.55];
+    const weight = index === 0
+      ? Math.cos(angle)
+      : index === layers.length - 1
+        ? Math.sin(angle)
+        : 0;
+    const highRateProgress = 1 - Math.exp(-Math.max(0, speedKmh - 4) / 70);
+    const speedDrivenRate = minimumRate + highRateProgress * (maximumRate - minimumRate);
+    const rpmDrivenRate = clamp(safeRpm / layer.anchorRpm, minimumRate, maximumRate);
+    const rpmBlendProgress = clamp((speedKmh - 30) / 30, 0, 1);
+    const rpmBlend = rpmBlendProgress * rpmBlendProgress * (3 - 2 * rpmBlendProgress) * 0.35;
+    const trafficHighRate = speedDrivenRate + (rpmDrivenRate - speedDrivenRate) * rpmBlend;
+    return {
+      weight,
+      gain: weight * decibelsToGain(layer.trimDb ?? 0),
+      playbackRate: index === layers.length - 1
+        ? clamp(trafficHighRate * (shifting ? 0.9 : 1), minimumRate, maximumRate)
+        : clamp(safeRpm / layer.anchorRpm, minimumRate, maximumRate),
     };
   });
 }
@@ -266,7 +323,8 @@ export function resolveRpmLayerLoadGains(layerGain: number, load: number, hasCoa
   };
 }
 
-export function resolveInitialRpmLayerIndices(rpm: number, layers: readonly RpmLoopLayer[]) {
+export function resolveInitialRpmLayerIndices(rpm: number, layers: readonly RpmLoopLayer[], mode: RpmLayerMode = 'normal') {
+  if (mode === 'idle-high' && layers.length > 1) return [0, layers.length - 1];
   const activeIndices = resolveRpmLayerMix(rpm, layers)
     .map((layer, index) => ({ index, weight: layer.weight }))
     .filter((layer) => layer.weight > 0)
@@ -274,7 +332,7 @@ export function resolveInitialRpmLayerIndices(rpm: number, layers: readonly RpmL
   return activeIndices.length > 0 ? activeIndices : layers.length > 0 ? [0] : [];
 }
 
-function collectEngineAudioUrls(options: SampleEngineOptions) {
+export function collectEngineAudioUrls(options: SampleEngineOptions) {
   const continuousUrls = options.rpmLayers?.length
     ? options.rpmLayers.flatMap((layer) => [layer.url, ...(layer.coastUrl ? [layer.coastUrl] : [])])
     : options.loadUrl && options.coastUrl
@@ -292,7 +350,7 @@ function collectEngineAudioUrls(options: SampleEngineOptions) {
 function collectInitialAudioUrls(options: SampleEngineOptions) {
   if (!options.rpmLayers?.length || options.initialRpm === undefined) return collectEngineAudioUrls(options);
   const layers = normalizeRpmLayers(options.rpmLayers);
-  const urls = resolveInitialRpmLayerIndices(options.initialRpm, layers)
+  const urls = resolveInitialRpmLayerIndices(options.initialRpm, layers, options.initialRpmLayerMode)
     .flatMap((index) => [layers[index].url, ...(layers[index].coastUrl ? [layers[index].coastUrl] : [])]);
   if (options.throttleTransient) urls.push(options.throttleTransient.url);
   if (options.startupSound && options.playStartupSound) urls.push(options.startupSound.url);
@@ -350,6 +408,7 @@ export class SampleEngine {
   private carLowpassBaseHz = 8800;
   private carBassDb = 1.4;
   private carPresenceDb = -3;
+  private mechanicalTuning: MechanicalTuning | undefined;
   private abortController: AbortController | null = null;
 
   async start(options: SampleEngineOptions) {
@@ -363,6 +422,7 @@ export class SampleEngine {
     this.carLowpassBaseHz = options.carAudioTuning?.lowpassBaseHz ?? this.carLowpassBaseHz;
     this.carBassDb = options.carAudioTuning?.bassDb ?? this.carBassDb;
     this.carPresenceDb = options.carAudioTuning?.presenceDb ?? this.carPresenceDb;
+    this.mechanicalTuning = options.mechanicalTuning;
     this.rpmLayers = normalizeRpmLayers(options.rpmLayers);
     this.currentRpm = options.initialRpm ?? this.rpmLayers[0]?.anchorRpm ?? 0;
 
@@ -501,13 +561,14 @@ export class SampleEngine {
     }
   }
 
-  setDynamics(rpm: number, redline: number, load: number) {
+  setDynamics(rpm: number, redline: number, load: number, speedKmh = 0, rpmLayerMode: RpmLayerMode = 'normal', shifting = false) {
     if (!this.context || !this.filter) return;
     this.currentRpm = rpm;
     this.rpmRatio = clamp(rpm / redline, 0, 1);
     this.load = clamp(load, 0, 1);
 
     const now = this.context.currentTime;
+    const mechanicalGain = resolveMechanicalGain(speedKmh, this.mechanicalTuning);
     const transientDecision = advanceThrottleTransientGate(this.throttleTransientGate, this.load, now);
     this.throttleTransientGate = transientDecision.state;
     if (transientDecision.trigger && this.rpmRatio <= 0.5) this.playThrottleTransient(transientDecision.strength);
@@ -519,7 +580,9 @@ export class SampleEngine {
     }
 
     if (this.rpmLayers.length > 0 && this.rpmLoopBus) {
-      const mix = resolveRpmLayerMix(rpm, this.rpmLayers);
+      const mix = rpmLayerMode === 'idle-high'
+        ? resolveTrafficRpmLayerMix(rpm, speedKmh, this.rpmLayers, shifting)
+        : resolveRpmLayerMix(rpm, this.rpmLayers, shifting ? 0.9 : 1);
       mix.forEach((layerMix, index) => {
         const layer = this.rpmLayers[index];
         const loadMix = resolveRpmLayerLoadGains(layerMix.gain, this.load, Boolean(layer.coastUrl), layer.coastTrimDb);
@@ -531,7 +594,7 @@ export class SampleEngine {
       const hasCoastTracks = this.rpmLayers.some((layer) => Boolean(layer.coastUrl));
       const baseGain = this.carAudio ? 0.68 : 0.74;
       const loadGain = hasCoastTracks ? 0.08 : this.carAudio ? 0.2 : 0.22;
-      const targetGain = baseGain + Math.sqrt(this.load) * loadGain;
+      const targetGain = (baseGain + Math.sqrt(this.load) * loadGain) * mechanicalGain * (shifting ? 0.72 : 1);
       this.rpmLoopBus.gain.setTargetAtTime(now < this.startupMixUntil ? 0.08 : targetGain, now, 0.06);
       return;
     }
@@ -539,16 +602,16 @@ export class SampleEngine {
     if (this.loopSources.length > 0) {
       const minimumRate = this.carAudio ? 0.38 : 0.32;
       const maximumRate = this.carAudio ? 1.42 : 1.55;
-      const playbackRate = clamp(rpm / this.anchorRpm, minimumRate, maximumRate);
+      const playbackRate = clamp((rpm / this.anchorRpm) * (shifting ? 0.9 : 1), minimumRate, maximumRate);
       this.loopSources.forEach((source) => source?.playbackRate.setTargetAtTime(playbackRate, now, 0.06));
       if (this.loopSources.length === 1) {
         const baseGain = this.carAudio ? 0.58 : 0.76;
         const loadGain = this.carAudio ? 0.2 : 0.22;
-        this.loopGains[0]?.gain.setTargetAtTime(baseGain + Math.sqrt(this.load) * loadGain, now, 0.06);
+        this.loopGains[0]?.gain.setTargetAtTime((baseGain + Math.sqrt(this.load) * loadGain) * mechanicalGain * (shifting ? 0.72 : 1), now, 0.06);
       } else {
         const loadGain = this.carAudio ? 0.78 : 0.9;
         const coastGain = this.carAudio ? 0.58 : 0.68;
-        this.loopGains[0]?.gain.setTargetAtTime(0.04 + Math.sqrt(this.load) * loadGain, now, 0.05);
+        this.loopGains[0]?.gain.setTargetAtTime((0.04 + Math.sqrt(this.load) * loadGain) * mechanicalGain * (shifting ? 0.72 : 1), now, 0.05);
         this.loopGains[1]?.gain.setTargetAtTime(0.04 + Math.sqrt(1 - this.load) * coastGain, now, 0.08);
       }
     }
@@ -615,6 +678,7 @@ export class SampleEngine {
     this.throttleTransientVoices = [];
     this.throttleTransientGate = createThrottleTransientGate();
     this.currentRpm = 0;
+    this.mechanicalTuning = undefined;
     if (!context || context.state === 'closed') return;
     if (!master) return;
 
@@ -642,11 +706,13 @@ export class SampleEngine {
     const loadSource = context.createBufferSource();
     const loadGain = context.createGain();
     const initialMix = resolveRpmLayerMix(this.currentRpm || layer.anchorRpm, this.rpmLayers)[index];
-    const initialLoadMix = resolveRpmLayerLoadGains(initialMix.gain, this.load, Boolean(coastBuffer), layer.coastTrimDb);
     loadSource.buffer = loadBuffer;
     loadSource.loop = true;
     loadSource.playbackRate.value = initialMix.playbackRate;
-    loadGain.gain.value = Math.max(0.0001, initialLoadMix.loadGain);
+    // A decoded layer may arrive while the car is already accelerating. Start it
+    // silent and let the next dynamics frame fade it in instead of exposing the
+    // buffer's first sample at full gain.
+    loadGain.gain.value = 0.0001;
     let destination: AudioNode = loopBus;
     if (layer.lowpassHz) {
       const lowpass = context.createBiquadFilter();
@@ -667,7 +733,7 @@ export class SampleEngine {
       coastSource.buffer = coastBuffer;
       coastSource.loop = true;
       coastSource.playbackRate.value = initialMix.playbackRate;
-      coastGain.gain.value = Math.max(0.0001, initialLoadMix.coastGain);
+      coastGain.gain.value = 0.0001;
       coastSource.connect(coastGain).connect(destination);
       coastSource.start();
       this.coastLoopSources[index] = coastSource;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceThrottleTransientGate, createThrottleTransientGate, preloadEngineAudio, resolveInitialRpmLayerIndices, resolveRpmLayerLoadGains, resolveRpmLayerMix, resolveThrottleTransientWindow } from '../lib/sample-engine.ts';
+import { advanceThrottleTransientGate, createThrottleTransientGate, preloadEngineAudio, resolveInitialRpmLayerIndices, resolveMechanicalGain, resolveRpmLayerLoadGains, resolveRpmLayerMix, resolveThrottleTransientWindow, resolveTrafficRpmLayerMix } from '../lib/sample-engine.ts';
 
 const twoLayers = [
   { url: '/low.wav', anchorRpm: 2000, trimDb: 2, playbackRate: [0.68, 1.7] },
@@ -61,6 +61,18 @@ test('怠速层与 2000 转层交叉时有效音高保持连续', () => {
   assert.ok(mismatch < 0.02);
 });
 
+test('LFA 低速大油门进入目标转速后机械层成为主体', () => {
+  const layers = [
+    { url: '/idle.wav', anchorRpm: 800, playbackRate: [0.9, 2.3] },
+    { url: '/2000.wav', anchorRpm: 2000, playbackRate: [0.68, 1.7], crossfadeFromPreviousRpm: [1250, 1450] },
+    { url: '/8000.wav', anchorRpm: 8000, playbackRate: [0.42, 1.25], crossfadeFromPreviousRpm: [1500, 2500] },
+  ];
+  const mix = resolveRpmLayerMix(2100, layers);
+
+  assert.ok(mix[2].weight > mix[1].weight);
+  assert.equal(mix[0].weight, 0);
+});
+
 test('每层响度修正使用分贝换算且不改变等功率权重', () => {
   const mix = resolveRpmLayerMix(2000, [{ url: '/quiet.wav', anchorRpm: 2000, trimDb: 20 }]);
 
@@ -70,6 +82,42 @@ test('每层响度修正使用分贝换算且不改变等功率权重', () => {
 
 test('没有转速层时返回空混音', () => {
   assert.deepEqual(resolveRpmLayerMix(3000, []), []);
+});
+
+test('拥堵模式停车只用怠速层，移动后直接使用最高机械层', () => {
+  const layers = [
+    { url: '/idle.wav', anchorRpm: 800, playbackRate: [0.9, 2.2] },
+    { url: '/low.wav', anchorRpm: 2000, playbackRate: [0.68, 1.6] },
+    { url: '/mid.wav', anchorRpm: 4000, playbackRate: [0.72, 1.4] },
+    { url: '/high.wav', anchorRpm: 6500, playbackRate: [0.75, 1.28] },
+  ];
+  const stopped = resolveTrafficRpmLayerMix(800, 0, layers);
+  const creeping = resolveTrafficRpmLayerMix(1600, 2, layers);
+  const moving = resolveTrafficRpmLayerMix(2000, 5, layers);
+  const city = resolveTrafficRpmLayerMix(3000, 30, layers);
+  const arterial = resolveTrafficRpmLayerMix(4000, 80, layers);
+  const lowerGearAtArterialSpeed = resolveTrafficRpmLayerMix(6000, 80, layers);
+  const highway = resolveTrafficRpmLayerMix(5000, 160, layers);
+  const shifting = resolveTrafficRpmLayerMix(4000, 80, layers, true);
+
+  assert.deepEqual(stopped.map((layer) => layer.weight), [1, 0, 0, 0]);
+  assert.equal(creeping[1].weight, 0);
+  assert.equal(creeping[2].weight, 0);
+  assert.ok(creeping[0].weight > 0 && creeping[3].weight > 0);
+  assert.deepEqual(moving.map((layer) => Math.round(layer.weight)), [0, 0, 0, 1]);
+  assert.ok(moving[3].playbackRate > 0.75);
+  assert.ok(city[3].playbackRate < arterial[3].playbackRate);
+  assert.ok(arterial[3].playbackRate < highway[3].playbackRate);
+  assert.ok(lowerGearAtArterialSpeed[3].playbackRate > arterial[3].playbackRate);
+  assert.ok(highway[3].playbackRate < 1.28);
+  assert.ok(shifting[3].playbackRate < arterial[3].playbackRate);
+});
+
+test('普通模式换挡时发动机循环音高短暂回落', () => {
+  const running = resolveRpmLayerMix(5000, twoLayers);
+  const shifting = resolveRpmLayerMix(5000, twoLayers, 0.9);
+
+  assert.ok(shifting[1].playbackRate < running[1].playbackRate);
 });
 
 test('负载与滑行录音按照油门做等功率交叉混音', () => {
@@ -86,11 +134,26 @@ test('负载与滑行录音按照油门做等功率交叉混音', () => {
   assert.deepEqual(resolveRpmLayerLoadGains(0.8, 0, false), { loadGain: 0.8, coastGain: 0 });
 });
 
+test('机械声在 10、80 和 120 公里分段平滑增强', () => {
+  const tuning = { trimDb: 5, speedBoost: true };
+
+  assert.equal(resolveMechanicalGain(0, undefined), 1);
+  assert.ok(Math.abs(resolveMechanicalGain(10, tuning) - Math.pow(10, 5 / 20)) < 1e-12);
+  assert.ok(resolveMechanicalGain(20, tuning) < resolveMechanicalGain(100, tuning));
+  assert.ok(resolveMechanicalGain(100, tuning) < resolveMechanicalGain(140, tuning));
+  assert.ok(Math.abs(resolveMechanicalGain(200, tuning) - Math.pow(10, 9 / 20)) < 1e-12);
+});
+
 test('首次加载只选择当前转速真正需要的循环层', () => {
   assert.deepEqual(resolveInitialRpmLayerIndices(2900, twoLayers), [0]);
   assert.deepEqual(resolveInitialRpmLayerIndices(3250, twoLayers), [0, 1]);
   assert.deepEqual(resolveInitialRpmLayerIndices(9000, twoLayers), [1]);
   assert.deepEqual(resolveInitialRpmLayerIndices(900, []), []);
+  assert.deepEqual(resolveInitialRpmLayerIndices(900, [
+    { url: '/idle.wav', anchorRpm: 800 },
+    { url: '/middle.wav', anchorRpm: 3000 },
+    { url: '/high.wav', anchorRpm: 6500 },
+  ], 'idle-high'), [0, 2]);
 });
 
 test('预加载复用请求且不会提前下载当前转速不需要的高转层', async () => {

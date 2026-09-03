@@ -1,50 +1,152 @@
+export type DrivingMode = 'traffic' | 'smooth' | 'adaptive' | 'aggressive';
+export type AudioOutputMode = 'car' | 'headphones' | 'bluetooth';
+
 export type DrivetrainProfile = {
   idle: number;
   redline: number;
   topSpeed: number;
 };
 
+type DrivingModeTuning = {
+  launchSlipFactor: number;
+  accelerationBoostFactor: number;
+  risingRate: number;
+  risingAccelerationRate: number;
+  fallingRate: number;
+  upshiftRatio: number;
+  upshiftLoadBonus: number;
+  downshiftRatio: number;
+  kickdownRatio: number;
+  kickdownThrottle: number;
+};
+
 const GEAR_SPEED_FRACTIONS = [0.22, 0.34, 0.47, 0.62, 0.78, 0.92, 1];
 const GPS_RESTART_AFTER_MS = 20000;
+const drivingModeTuning: Record<DrivingMode, DrivingModeTuning> = {
+  traffic: { launchSlipFactor: 0.07, accelerationBoostFactor: 0.06, risingRate: 0.52, risingAccelerationRate: 0.1, fallingRate: 0.62, upshiftRatio: 0.88, upshiftLoadBonus: 0, downshiftRatio: 0.36, kickdownRatio: 0.55, kickdownThrottle: 70 },
+  smooth: { launchSlipFactor: 0.04, accelerationBoostFactor: 0.035, risingRate: 0.48, risingAccelerationRate: 0.08, fallingRate: 0.58, upshiftRatio: 0.6, upshiftLoadBonus: 0.08, downshiftRatio: 0.26, kickdownRatio: 0.4, kickdownThrottle: 85 },
+  adaptive: { launchSlipFactor: 0.07, accelerationBoostFactor: 0.075, risingRate: 0.58, risingAccelerationRate: 0.16, fallingRate: 0.7, upshiftRatio: 0.68, upshiftLoadBonus: 0.14, downshiftRatio: 0.34, kickdownRatio: 0.52, kickdownThrottle: 65 },
+  aggressive: { launchSlipFactor: 0.1, accelerationBoostFactor: 0.12, risingRate: 0.68, risingAccelerationRate: 0.2, fallingRate: 0.8, upshiftRatio: 0.82, upshiftLoadBonus: 0.08, downshiftRatio: 0.44, kickdownRatio: 0.64, kickdownThrottle: 40 },
+};
 
-function rawDrivetrainRpm(speed: number, gear: number, throttle: number, profile: DrivetrainProfile) {
+function clamp(value: number, minimum: number, maximum: number) {
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+function moveTowards(current: number, target: number, maximumDelta: number) {
+  if (Math.abs(target - current) <= maximumDelta) return target;
+  return current + Math.sign(target - current) * maximumDelta;
+}
+
+function rawDrivetrainRpm(speed: number, gear: number, throttle: number, profile: DrivetrainProfile, mode: DrivingMode) {
   const gearRedlineSpeed = profile.topSpeed * GEAR_SPEED_FRACTIONS[gear - 1];
   const coupledRpm = (speed / gearRedlineSpeed) * profile.redline;
-  const launchSlip = Math.max(0, 1 - speed / 18) * (throttle / 100) * profile.redline * 0.24;
+  const launchSlip = Math.max(0, 1 - speed / 12) * (throttle / 100) * profile.redline * drivingModeTuning[mode].launchSlipFactor;
   return coupledRpm + launchSlip;
 }
 
+function trafficRpmFloor(speed: number, throttle: number, profile: DrivetrainProfile, powerDemand: number) {
+  if (speed < 0.8) return profile.idle;
+  const movingProgress = Math.sqrt(clamp(speed / 25, 0, 1));
+  const load = Math.max(clamp(throttle / 100, 0, 1), clamp(powerDemand, 0, 1));
+  return profile.idle + (profile.redline - profile.idle) * (movingProgress * 0.2 + load * 0.06);
+}
+
+export function frameDeltaSeconds(previousMs: number, currentMs: number) {
+  return clamp((currentMs - previousMs) / 1000, 0.008, 0.12);
+}
+
 export function updatePowerDemand(currentDemand: number, accelerationMs2: number, deltaSeconds: number) {
-  const targetDemand = Math.max(0, Math.min(1, (accelerationMs2 - 0.8) / 6.2));
+  const targetDemand = clamp((accelerationMs2 - 0.8) / 6.2, 0, 1);
   const timeConstant = targetDemand > currentDemand ? 0.1 : accelerationMs2 < -0.8 ? 0.12 : 0.75;
   const response = 1 - Math.exp(-Math.max(0, deltaSeconds) / timeConstant);
   return currentDemand + (targetDemand - currentDemand) * response;
 }
 
-export function drivetrainRpm(speed: number, gear: number, throttle: number, profile: DrivetrainProfile, powerDemand = 0) {
-  const demand = Math.max(0, Math.min(1, powerDemand));
-  const throttleRatio = Math.max(0, Math.min(1, throttle / 100));
-  const accelerationBoost = profile.redline * 0.22 * demand * (0.5 + throttleRatio * 0.5);
-  return Math.max(profile.idle, Math.min(profile.redline, rawDrivetrainRpm(speed, gear, throttle, profile) + accelerationBoost));
+export function drivetrainRpm(
+  speed: number,
+  gear: number,
+  throttle: number,
+  profile: DrivetrainProfile,
+  powerDemand = 0,
+  mode: DrivingMode = 'adaptive',
+) {
+  const demand = clamp(powerDemand, 0, 1);
+  const throttleRatio = clamp(throttle / 100, 0, 1);
+  const accelerationBoost = profile.redline * drivingModeTuning[mode].accelerationBoostFactor * demand * (0.5 + throttleRatio * 0.5);
+  const roadRpm = rawDrivetrainRpm(speed, gear, throttle, profile, mode) + accelerationBoost;
+  const targetRpm = mode === 'traffic'
+    ? Math.max(roadRpm, trafficRpmFloor(speed, throttle, profile, demand))
+    : roadRpm;
+  return clamp(targetRpm, profile.idle, profile.redline);
 }
 
-export function applySimulationBrake(speed: number) {
-  const braking = Math.min(1.8, 0.9 + speed / 250);
-  return Math.max(0, speed - braking);
+export function advanceRpm(
+  currentRpm: number,
+  targetRpm: number,
+  redline: number,
+  accelerationMs2: number,
+  deltaSeconds: number,
+  mode: DrivingMode,
+  shifting = false,
+) {
+  const rising = targetRpm > currentRpm;
+  const accelerationIntensity = clamp((accelerationMs2 - 0.5) / 5.5, 0, 1);
+  const tuning = drivingModeTuning[mode];
+  const rateFactor = shifting
+    ? rising ? 0.75 : 1.1
+    : rising
+      ? tuning.risingRate + tuning.risingAccelerationRate * accelerationIntensity
+      : tuning.fallingRate + clamp(-accelerationMs2 / 8, 0, 1) * 0.12;
+  return moveTowards(currentRpm, targetRpm, redline * rateFactor * clamp(deltaSeconds, 0, 0.12));
 }
 
-export function selectAutomaticGear(speed: number, currentGear: number, throttle: number, profile: DrivetrainProfile) {
+export function resolveEngineLoad(throttle: number, powerDemand: number, speedKmh: number, mode: DrivingMode, shifting = false) {
+  if (shifting) return 0.04;
+  const requestedLoad = Math.max(clamp(throttle / 100, 0, 1), clamp(powerDemand, 0, 1) * 0.95);
+  if (mode !== 'traffic' || speedKmh < 0.8) return requestedLoad;
+  return Math.max(requestedLoad, 0.28 + clamp(speedKmh / 25, 0, 1) * 0.08);
+}
+
+export function compensateAudioSpeed(
+  speedKmh: number,
+  accelerationMs2: number,
+  outputMode: AudioOutputMode,
+  latencyTrimMs = 0,
+) {
+  const outputLatencySeconds = outputMode === 'bluetooth' ? 0.28 : outputMode === 'headphones' ? 0.03 : 0;
+  const predictionSeconds = outputLatencySeconds + clamp(latencyTrimMs, 0, 250) / 1000;
+  const predictedDeltaKmh = clamp(accelerationMs2, -12, 12) * 3.6 * predictionSeconds;
+  return Math.max(0, speedKmh + predictedDeltaKmh);
+}
+
+export function applySimulationBrake(speed: number, deltaSeconds = 0.04) {
+  const brakingPerTick = Math.min(1.8, 0.9 + speed / 250);
+  return Math.max(0, speed - brakingPerTick * clamp(deltaSeconds / 0.04, 0, 3));
+}
+
+export function selectAutomaticGear(
+  speed: number,
+  currentGear: number,
+  throttle: number,
+  profile: DrivetrainProfile,
+  mode: DrivingMode = 'adaptive',
+) {
+  if (mode === 'traffic' && speed < 30) return 1;
+  const tuning = drivingModeTuning[mode];
+  const normalizedLoad = clamp(throttle / 100, 0, 1);
+  const upshiftRatio = tuning.upshiftRatio + tuning.upshiftLoadBonus * normalizedLoad;
   let nextGear = currentGear;
 
-  while (nextGear < GEAR_SPEED_FRACTIONS.length && rawDrivetrainRpm(speed, nextGear, throttle, profile) > profile.redline * 0.88) {
+  while (nextGear < GEAR_SPEED_FRACTIONS.length && rawDrivetrainRpm(speed, nextGear, throttle, profile, mode) > profile.redline * upshiftRatio) {
     nextGear += 1;
   }
 
   while (nextGear > 1) {
-    const currentRpm = drivetrainRpm(speed, nextGear, throttle, profile);
-    const lowerGearRpm = rawDrivetrainRpm(speed, nextGear - 1, throttle, profile);
-    const needsLowerGear = currentRpm < profile.redline * 0.36
-      || (throttle > 70 && currentRpm < profile.redline * 0.55);
+    const currentRpm = drivetrainRpm(speed, nextGear, throttle, profile, 0, mode);
+    const lowerGearRpm = rawDrivetrainRpm(speed, nextGear - 1, throttle, profile, mode);
+    const needsLowerGear = currentRpm < profile.redline * tuning.downshiftRatio
+      || (throttle > tuning.kickdownThrottle && currentRpm < profile.redline * tuning.kickdownRatio);
     if (!needsLowerGear || lowerGearRpm >= profile.redline * 0.9) break;
     nextGear -= 1;
   }

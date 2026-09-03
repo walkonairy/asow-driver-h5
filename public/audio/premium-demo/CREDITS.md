@@ -5,8 +5,9 @@ These recordings came from the Sonniss 2020 game-audio collection and were creat
 - Collection mirror: https://ftpmirror.your.org/pub/misc/sonniss2020/individual/
 - Creator folders: Soundholder and Pole Position Production
 - Runtime processing: Web Audio playback-rate control, per-layer gain matching, equal-power RPM crossfades, low-RPM low-pass filtering, and shared car-audio EQ.
-- Extracted idle loops use a 120 ms circular crossfade and were normalized to -30 dBFS RMS with at least 18 dB peak headroom.
-- Newly extracted continuous RPM loops are loudness-matched around -24 dBFS RMS with a -6 dBFS peak ceiling. Derived layers always come from the same vehicle recording and are named `derived`; they are not represented as independent RPM recordings.
+- Extracted idle loops initially use a 120 ms circular crossfade and were normalized to -30 dBFS RMS with at least 18 dB peak headroom.
+- Newly extracted continuous RPM loops were initially loudness-matched around -24 dBFS RMS with a -6 dBFS peak ceiling. Derived layers always come from the same vehicle recording and are named `derived`; they are not represented as independent RPM recordings.
+- Final deployment copies receive per-profile loudness matching, a -1.5 dBFS peak ceiling, and a new 20–120 ms circular crossfade selected at a low-discontinuity point. The final crossfade prevents peak limiting from reintroducing a click at the loop boundary.
 - Throttle one-shots were high-passed at 35 Hz, low-passed at 5 kHz, normalized to -6 dBFS peak, and given short edge fades before the runtime envelope.
 
 ## Lexus LFA 4.8 V10
@@ -15,8 +16,7 @@ These recordings came from the Sonniss 2020 game-audio collection and were creat
 - `lfa-v10-2000.wav` from `Lexus LFA 06 - ONB - Designed - 2k RPM loop mono.wav`
 - `lfa-v10-8000.wav` from `Lexus LFA 12 - INT - Designed - 8k RPM loop stereo XY.wav`
 - `lfa-v10-idle.wav` is the stable 63.888125–69.221625 second idle section from Pole Position's `Audi, R8, t3, Onbrd, Start, Fast, Drive, Stop, Reverse, Stop, Drive, Engine, Right, DPA4061.wav`. It is a compatible V10 low-RPM layer, not an LFA recording.
-- `lfa-v10-throttle.wav` is the 71.58–72.30 second V10 throttle-on section from the same Audi R8 recording.
-- Runtime playback skips the first 150 ms of the LFA throttle one-shot so its effective mechanical attack matches the immediate Cayenne response. The compatible V10 idle layer is calibrated at an 800 RPM audio anchor to avoid excessive low-speed pitch-up.
+- The compatible V10 idle layer is calibrated at an 800 RPM audio anchor to avoid excessive low-speed pitch-up.
 - The 8,000 RPM loop received a 20 ms circular equal-power seam repair.
 
 ## Audi R8 2017 5.2 V10
@@ -65,13 +65,6 @@ These recordings came from the Sonniss 2020 game-audio collection and were creat
 - `viper-gts-4000.wav` is the 29.25–30.75 second high-RPM intake section from `Dodge_Viper_GTS_t8_Onbrd_Medium_Drive_Various_Engine_Intake_DPA4062.wav`.
 - `viper-gts-throttle.wav` is the 73.54–74.32 second real throttle-on event from the first recording. Runtime skips its 30 ms safety lead.
 - The continuous layers use a 120 ms circular equal-power seam repair. The 4,000 RPM source is shorter than the Camaro layers and should remain a priority for vehicle listening tests.
-
-## Mazda RX-8 RENESIS
-
-- Source folder: `Soundholder - Mazda RX-8 231HP RENESIS`
-- `rx8-rotary-4275.wav` and `rx8-rotary-5020.wav` use the complete `4k RPM loop stereo` and `5k RPM loop` recordings. Spectral calibration placed their audio anchors at approximately 4,275 and 5,020 RPM; they received 80 ms and 40 ms circular seam repairs.
-- `rx8-rotary-idle-derived.wav` is a low-RPM derivative of seconds 3.00–4.20 from the 4,275 RPM recording, pitch-scaled by 0.21 and calibrated at 900 RPM. It is not a separately recorded idle.
-- `rx8-rotary-throttle-derived.wav` is a short, pitch-lowered mechanical texture from the same 4,275 RPM loop. The available exterior pass-by was deliberately not used because its Doppler/road character produced the non-mechanical “whoosh” this project is avoiding.
 
 ## Porsche Macan S 3.0 V6
 

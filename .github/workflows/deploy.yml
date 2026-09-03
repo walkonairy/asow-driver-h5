@@ -95,10 +95,21 @@ jobs:
           );
           paths.add("/driver/favicon.svg");
           paths.add("/driver/og.png");
-          paths.add("/driver/audio/v8-ferrari.ogg");
+          paths.add("/driver/sw.js");
+          for (const file of [
+            "f1v10.wav",
+            "flat6-coast.wav",
+            "flat6-load.wav",
+            "sc-fmc-gt4.wav",
+            "sc-lynx-220.wav",
+            "sc-murasama-nsx.wav",
+            "v8-coast.wav",
+            "v8-load.wav",
+          ]) {
+            paths.add(`/driver/audio/free-demo/${file}`);
+          }
           for (const file of [
             "lfa-v10-idle.wav",
-            "lfa-v10-throttle.wav",
             "lfa-v10-2000.wav",
             "lfa-v10-8000.wav",
             "r8-v10-idle.wav",
@@ -123,10 +134,6 @@ jobs:
             "viper-gts-throttle.wav",
             "viper-gts-2180.wav",
             "viper-gts-4000.wav",
-            "rx8-rotary-idle-derived.wav",
-            "rx8-rotary-throttle-derived.wav",
-            "rx8-rotary-4275.wav",
-            "rx8-rotary-5020.wav",
             "macan-v6-idle-derived.wav",
             "macan-v6-throttle-derived.wav",
             "macan-v6-2100.wav",
@@ -137,6 +144,20 @@ jobs:
             "a4-20t-4830.wav",
           ]) {
             paths.add(`/driver/audio/premium-demo/${file}`);
+          }
+          for (const pack of ["i6-german", "rotary-x8"]) {
+            for (const file of [
+              "high_off.wav",
+              "high_on.wav",
+              "idle.wav",
+              "low_off.wav",
+              "low_on.wav",
+              "med_off.wav",
+              "med_on.wav",
+              "startup.wav",
+            ]) {
+              paths.add(`/driver/audio/unity-free/${pack}/${file}`);
+            }
           }
           if (paths.size < 4) throw new Error("No generated assets found in page HTML");
           const failures = [];

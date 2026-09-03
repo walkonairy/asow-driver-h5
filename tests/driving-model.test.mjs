@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySimulationBrake, drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '../lib/driving-model.ts';
+import { advanceRpm, applySimulationBrake, compensateAudioSpeed, drivetrainRpm, frameDeltaSeconds, isCarBrowser, resolveEngineLoad, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '../lib/driving-model.ts';
 
 const profile = { idle: 850, redline: 9000, topSpeed: 315 };
 
@@ -26,8 +26,8 @@ test('高负载时采用更积极的低挡', () => {
   assert.ok(accelerationGear < cruisingGear);
 });
 
-test('稳定速度处于合理转速区间时保持当前挡位', () => {
-  assert.equal(selectAutomaticGear(110, 3, 35, profile), 3);
+test('自适应模式巡航时主动升挡降低转速', () => {
+  assert.equal(selectAutomaticGear(110, 3, 35, profile), 4);
 });
 
 test('快速加速会短暂提高动力需求和目标转速', () => {
@@ -36,7 +36,79 @@ test('快速加速会短暂提高动力需求和目标转速', () => {
   const accelerationRpm = drivetrainRpm(50, 3, 100, profile, 1);
 
   assert.ok(demand > 0.6);
-  assert.ok(accelerationRpm > steadyRpm + profile.redline * 0.2);
+  assert.ok(accelerationRpm > steadyRpm + profile.redline * 0.07);
+  assert.ok(accelerationRpm < steadyRpm + profile.redline * 0.09);
+});
+
+test('LFA 低速大油门保持在受控的机械声介入区', () => {
+  const lfaProfile = { idle: 1000, redline: 9000, topSpeed: 325 };
+
+  assert.ok(drivetrainRpm(10, 1, 100, lfaProfile, 1) > 1500);
+  assert.ok(drivetrainRpm(15, 1, 100, lfaProfile, 1) < 2800);
+  assert.ok(drivetrainRpm(20, 1, 100, lfaProfile, 1) < 3400);
+});
+
+test('所有声浪使用统一的自适应转速响应', () => {
+  const rx8IncreaseRatio = (advanceRpm(900, 7000, 9000, 7, 0.04, 'adaptive') - 900) / 9000;
+  const bmwIncreaseRatio = (advanceRpm(800, 6000, 6500, 7, 0.04, 'adaptive') - 800) / 6500;
+
+  assert.ok(Math.abs(rx8IncreaseRatio - bmwIncreaseRatio) < 1e-12);
+  assert.ok(rx8IncreaseRatio < 0.04);
+});
+
+test('转速响应使用真实经过时间且限制车机卡顿后的单次跳变', () => {
+  const oneFrame = advanceRpm(1000, 7000, 9000, 3, 0.04, 'adaptive');
+  const twoFrames = advanceRpm(oneFrame, 7000, 9000, 3, 0.04, 'adaptive');
+  const combinedFrame = advanceRpm(1000, 7000, 9000, 3, 0.08, 'adaptive');
+
+  assert.equal(twoFrames, combinedFrame);
+  assert.equal(frameDeltaSeconds(1000, 1080), 0.08);
+  assert.equal(frameDeltaSeconds(1000, 2000), 0.12);
+});
+
+test('平顺、自适应和激进模式依次提高转速追赶速度', () => {
+  const smooth = advanceRpm(1000, 7000, 9000, 7, 0.04, 'smooth');
+  const adaptive = advanceRpm(1000, 7000, 9000, 7, 0.04, 'adaptive');
+  const aggressive = advanceRpm(1000, 7000, 9000, 7, 0.04, 'aggressive');
+
+  assert.ok(smooth < adaptive);
+  assert.ok(adaptive < aggressive);
+});
+
+test('三种道路模式采用不同的升挡和保挡策略', () => {
+  assert.equal(selectAutomaticGear(50, 1, 10, profile, 'smooth'), 2);
+  assert.equal(selectAutomaticGear(50, 1, 10, profile, 'adaptive'), 2);
+  assert.equal(selectAutomaticGear(50, 1, 10, profile, 'aggressive'), 1);
+  assert.equal(selectAutomaticGear(50, 1, 90, profile, 'smooth'), 2);
+  assert.equal(selectAutomaticGear(50, 1, 90, profile, 'adaptive'), 1);
+});
+
+test('同一速度和加速度下三种道路模式产生递增的目标转速', () => {
+  const smooth = drivetrainRpm(50, 2, 100, profile, 1, 'smooth');
+  const adaptive = drivetrainRpm(50, 2, 100, profile, 1, 'adaptive');
+  const aggressive = drivetrainRpm(50, 2, 100, profile, 1, 'aggressive');
+
+  assert.ok(smooth < adaptive);
+  assert.ok(adaptive < aggressive);
+});
+
+test('拥堵模式低速保持机械声和一挡', () => {
+  const trafficRpm = drivetrainRpm(5, 1, 10, profile, 0, 'traffic');
+
+  assert.ok(trafficRpm > profile.idle + 500);
+  assert.ok(resolveEngineLoad(10, 0, 5, 'traffic') >= 0.29);
+  assert.equal(selectAutomaticGear(25, 4, 90, profile, 'traffic'), 1);
+});
+
+test('播放方式只预测声浪速度且蓝牙补偿最多', () => {
+  const direct = compensateAudioSpeed(50, 5, 'car');
+  const headphones = compensateAudioSpeed(50, 5, 'headphones');
+  const bluetooth = compensateAudioSpeed(50, 5, 'bluetooth');
+
+  assert.equal(direct, 50);
+  assert.ok(headphones > direct);
+  assert.ok(bluetooth > headphones);
+  assert.equal(compensateAudioSpeed(2, -12, 'bluetooth', 250), 0);
 });
 
 test('轻微速度波动不会触发动力增强', () => {
@@ -60,6 +132,7 @@ test('GPS 只有连续二十秒没有新定位才重建监听', () => {
 
 test('模拟刹车快速减速且不会产生负速度', () => {
   assert.equal(applySimulationBrake(100), 98.7);
+  assert.ok(Math.abs(applySimulationBrake(applySimulationBrake(100, 0.02), 0.02) - 98.7) < 0.01);
   assert.equal(applySimulationBrake(300), 298.2);
   assert.equal(applySimulationBrake(0.5), 0);
 });

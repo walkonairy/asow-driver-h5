@@ -7,13 +7,14 @@
 - Source: https://opengameart.org/content/generic-flat-6-engine-sound
 - License: Creative Commons Attribution-ShareAlike 4.0
 - Files: `v8-load.wav`, `v8-coast.wav`, `flat6-load.wav`, `flat6-coast.wav`
+- The deployed load loops use loudness matching, a -1.5 dBFS peak ceiling, and a repaired circular crossfade so the gain processing does not introduce a loop click. The coast recordings remain unchanged.
 
 ## Speed Dreams sports-car loops
 
 - Sound rework: Jean-Philippe Meuret
 - Source: https://github.com/argos-research/speed-dreams
 - License: Free Art License
-- Files: `sc-boxer-96.wav`, `sc-fmc-gt4.wav`, `sc-lynx-220.wav`, `sc-murasama-nsx.wav`
+- Files: `sc-fmc-gt4.wav`, `sc-lynx-220.wav`, `sc-murasama-nsx.wav`
 
 ## Speed Dreams open-wheel loop
 
