@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { ChevronDown, ChevronUp, Gauge, LocateFixed, Radio, Volume2 } from 'lucide-react';
 import { applySimulationBrake, drivetrainRpm, isCarBrowser, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '@/lib/driving-model';
 import { GpsSpeedTracker } from '@/lib/gps-speed-tracker';
-import { preloadEngineAudio, SampleEngine, type CarAudioTuning, type RpmLoopLayer, type RpmLoopTuning, type SampleEngineOptions, type ThrottleTransient } from '@/lib/sample-engine';
+import { preloadEngineAudio, SampleEngine, type CarAudioTuning, type RpmLoopLayer, type RpmLoopTuning, type SampleEngineOptions, type StartupSound, type ThrottleTransient } from '@/lib/sample-engine';
 
 type EngineProfile = {
   id: string;
@@ -25,12 +25,14 @@ type EngineProfile = {
   carAudioTuning?: CarAudioTuning;
   rpmLoopTuning?: RpmLoopTuning;
   throttleTransient?: ThrottleTransient;
+  startupSound?: StartupSound;
   topSpeed: number;
 };
 
 const publicPath = '/driver';
 const premiumAudioPath = `${publicPath}/audio/premium-demo`;
-const featuredProfileOrder = ['lfa-v10', 'r8-v10', 'wrx-flat4', 'cayenne-v8', 'camaro-zl1-v8', 'viper-gts-v10', 'rx8-rotary', 'macan-v6', 'a4-20t'];
+const unityAudioPath = `${publicPath}/audio/unity-free`;
+const featuredProfileOrder = ['lfa-v10', 'r8-v10', 'wrx-flat4', 'cayenne-v8', 'camaro-zl1-v8', 'viper-gts-v10', 'rx8-rotary', 'macan-v6', 'a4-20t', 'bmw-e46-i6'];
 
 const profiles: EngineProfile[] = ([
   { id: 'v8', name: '意大利 V8 风格', subtitle: '高转 · 双循环负载', model: '高转 V8 原型', cylinders: 8, idle: 850, redline: 9000, topSpeed: 315, audioUrl: `${publicPath}/audio/v8-ferrari.ogg`, sampleStart: 0.1, sampleEnd: 0.86, loadUrl: `${publicPath}/audio/free-demo/v8-load.wav`, coastUrl: `${publicPath}/audio/free-demo/v8-coast.wav`, anchorRpm: 5570 },
@@ -111,16 +113,17 @@ const profiles: EngineProfile[] = ([
     throttleTransient: { url: `${premiumAudioPath}/viper-gts-throttle.wav`, trimDb: -8, startOffsetSeconds: 0.03 },
   },
   {
-    id: 'rx8-rotary', name: 'RX-8 双转子', subtitle: '衍生低转 · 双段真实转子循环', model: 'Mazda RX-8 RENESIS', cylinders: 2, engineType: '双转子',
-    idle: 900, redline: 9000, topSpeed: 235, audioUrl: `${premiumAudioPath}/rx8-rotary-4275.wav`, sampleStart: 0, sampleEnd: 1,
+    id: 'rx8-rotary', name: 'RX-8 双转子', subtitle: '多转速录音 · 负载/滑行双轨', model: 'Skril Rotary x8 · RX-8 风格', cylinders: 2, engineType: '双转子',
+    idle: 900, redline: 9000, topSpeed: 235, audioUrl: `${unityAudioPath}/rotary-x8/low_on.wav`, sampleStart: 0, sampleEnd: 1,
     rpmLayers: [
-      { url: `${premiumAudioPath}/rx8-rotary-idle-derived.wav`, anchorRpm: 900, trimDb: 6, playbackRate: [0.85, 2.3], lowpassHz: 2500 },
-      { url: `${premiumAudioPath}/rx8-rotary-4275.wav`, anchorRpm: 4275, playbackRate: [0.43, 1.35], crossfadeFromPreviousRpm: [1800, 2050] },
-      { url: `${premiumAudioPath}/rx8-rotary-5020.wav`, anchorRpm: 5020, playbackRate: [0.75, 1.8], crossfadeFromPreviousRpm: [4450, 4750] },
+      { url: `${unityAudioPath}/rotary-x8/idle.wav`, anchorRpm: 900, trimDb: 1, playbackRate: [0.9, 2.2], lowpassHz: 3400 },
+      { url: `${unityAudioPath}/rotary-x8/low_on.wav`, coastUrl: `${unityAudioPath}/rotary-x8/low_off.wav`, coastTrimDb: -4.1, anchorRpm: 2500, playbackRate: [0.68, 1.65], crossfadeFromPreviousRpm: [1500, 1800] },
+      { url: `${unityAudioPath}/rotary-x8/med_on.wav`, coastUrl: `${unityAudioPath}/rotary-x8/med_off.wav`, coastTrimDb: -5.1, anchorRpm: 5000, playbackRate: [0.72, 1.45], crossfadeFromPreviousRpm: [3600, 4200] },
+      { url: `${unityAudioPath}/rotary-x8/high_on.wav`, coastUrl: `${unityAudioPath}/rotary-x8/high_off.wav`, coastTrimDb: -4.8, anchorRpm: 7500, playbackRate: [0.75, 1.28], crossfadeFromPreviousRpm: [6100, 6800] },
     ],
-    carAudioTuning: { lowpassBaseHz: 13000, bassDb: -0.5, presenceDb: -1 },
-    rpmLoopTuning: { highpassHz: 75, mudDb: -2, presenceDb: 0.8 },
-    throttleTransient: { url: `${premiumAudioPath}/rx8-rotary-throttle-derived.wav`, trimDb: -9 },
+    carAudioTuning: { lowpassBaseHz: 13500, bassDb: -0.5, presenceDb: -0.8 },
+    rpmLoopTuning: { highpassHz: 65, mudDb: -2.5, presenceDb: 0.7 },
+    startupSound: { url: `${unityAudioPath}/rotary-x8/startup.wav`, trimDb: 2 },
   },
   {
     id: 'macan-v6', name: 'Macan S 3.0 V6', subtitle: '衍生低转 · 三段双涡轮机械循环', model: 'Porsche Macan S 3.0 V6', cylinders: 6,
@@ -146,6 +149,19 @@ const profiles: EngineProfile[] = ([
     rpmLoopTuning: { highpassHz: 55, mudDb: -2, presenceDb: 0.3 },
     throttleTransient: { url: `${premiumAudioPath}/a4-20t-throttle-derived.wav`, trimDb: -7.5 },
   },
+  {
+    id: 'bmw-e46-i6', name: 'BMW E46 330i 直六', subtitle: '多转速录音 · 负载/滑行双轨', model: 'German i6 · E46 330i 风格', cylinders: 6,
+    idle: 800, redline: 6500, topSpeed: 250, audioUrl: `${unityAudioPath}/i6-german/low_on.wav`, sampleStart: 0, sampleEnd: 1,
+    rpmLayers: [
+      { url: `${unityAudioPath}/i6-german/idle.wav`, anchorRpm: 800, trimDb: 3, playbackRate: [0.9, 2.25], lowpassHz: 3200 },
+      { url: `${unityAudioPath}/i6-german/low_on.wav`, coastUrl: `${unityAudioPath}/i6-german/low_off.wav`, coastTrimDb: -0.6, anchorRpm: 1800, playbackRate: [0.68, 1.65], crossfadeFromPreviousRpm: [1200, 1450] },
+      { url: `${unityAudioPath}/i6-german/med_on.wav`, coastUrl: `${unityAudioPath}/i6-german/med_off.wav`, coastTrimDb: -2.6, anchorRpm: 3500, playbackRate: [0.72, 1.5], crossfadeFromPreviousRpm: [2500, 2950] },
+      { url: `${unityAudioPath}/i6-german/high_on.wav`, coastUrl: `${unityAudioPath}/i6-german/high_off.wav`, coastTrimDb: -2.4, anchorRpm: 5500, playbackRate: [0.75, 1.28], crossfadeFromPreviousRpm: [4300, 4800] },
+    ],
+    carAudioTuning: { lowpassBaseHz: 12000, bassDb: 1, presenceDb: -1.2 },
+    rpmLoopTuning: { highpassHz: 42, mudDb: -1.5, presenceDb: 0.5 },
+    startupSound: { url: `${unityAudioPath}/i6-german/startup.wav`, trimDb: 2.5 },
+  },
 ] satisfies EngineProfile[]).sort((left, right) => {
   const leftIndex = featuredProfileOrder.indexOf(left.id);
   const rightIndex = featuredProfileOrder.indexOf(right.id);
@@ -161,7 +177,7 @@ function moveTowards(current: number, target: number, maximumDelta: number) {
   return current + Math.sign(target - current) * maximumDelta;
 }
 
-function createEngineOptions(profile: EngineProfile, initialRpm?: number, carAudio = false): SampleEngineOptions {
+function createEngineOptions(profile: EngineProfile, initialRpm?: number, carAudio = false, playStartupSound = false): SampleEngineOptions {
   return {
     url: profile.audioUrl,
     sampleStart: profile.sampleStart,
@@ -174,6 +190,8 @@ function createEngineOptions(profile: EngineProfile, initialRpm?: number, carAud
     carAudioTuning: profile.carAudioTuning,
     rpmLoopTuning: profile.rpmLoopTuning,
     throttleTransient: profile.throttleTransient,
+    startupSound: profile.startupSound,
+    playStartupSound,
     initialRpm,
   };
 }
@@ -441,7 +459,7 @@ export default function Home() {
     pendingEngineRef.current = engine;
     const initialRpm = drivetrainRpm(speedRef.current, gearRef.current, throttleRef.current, nextProfile, powerDemandRef.current);
     try {
-      await engine.start(createEngineOptions(nextProfile, initialRpm, isCarBrowser(navigator.userAgent)));
+      await engine.start(createEngineOptions(nextProfile, initialRpm, isCarBrowser(navigator.userAgent), !previousEngine && speedRef.current < 1));
       if (request !== audioRequestRef.current || pendingEngineRef.current !== engine) {
         engine.stop();
         return;

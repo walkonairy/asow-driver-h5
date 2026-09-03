@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceThrottleTransientGate, createThrottleTransientGate, preloadEngineAudio, resolveInitialRpmLayerIndices, resolveRpmLayerMix, resolveThrottleTransientWindow } from '../lib/sample-engine.ts';
+import { advanceThrottleTransientGate, createThrottleTransientGate, preloadEngineAudio, resolveInitialRpmLayerIndices, resolveRpmLayerLoadGains, resolveRpmLayerMix, resolveThrottleTransientWindow } from '../lib/sample-engine.ts';
 
 const twoLayers = [
   { url: '/low.wav', anchorRpm: 2000, trimDb: 2, playbackRate: [0.68, 1.7] },
@@ -72,6 +72,20 @@ test('没有转速层时返回空混音', () => {
   assert.deepEqual(resolveRpmLayerMix(3000, []), []);
 });
 
+test('负载与滑行录音按照油门做等功率交叉混音', () => {
+  const idle = resolveRpmLayerLoadGains(0.8, 0, true, -6);
+  const halfLoad = resolveRpmLayerLoadGains(0.8, 0.5, true, -6);
+  const fullLoad = resolveRpmLayerLoadGains(0.8, 1, true, -6);
+
+  assert.equal(idle.loadGain, 0);
+  assert.ok(Math.abs(idle.coastGain - 0.8 * Math.pow(10, -6 / 20)) < 1e-12);
+  assert.ok(Math.abs(halfLoad.loadGain - 0.8 / Math.sqrt(2)) < 1e-12);
+  assert.ok(halfLoad.coastGain > 0);
+  assert.equal(fullLoad.loadGain, 0.8);
+  assert.equal(fullLoad.coastGain, 0);
+  assert.deepEqual(resolveRpmLayerLoadGains(0.8, 0, false), { loadGain: 0.8, coastGain: 0 });
+});
+
 test('首次加载只选择当前转速真正需要的循环层', () => {
   assert.deepEqual(resolveInitialRpmLayerIndices(2900, twoLayers), [0]);
   assert.deepEqual(resolveInitialRpmLayerIndices(3250, twoLayers), [0, 1]);
@@ -92,7 +106,7 @@ test('预加载复用请求且不会提前下载当前转速不需要的高转�
 
   const options = {
     rpmLayers: [
-      { url: '/cache-low.wav', anchorRpm: 2000 },
+      { url: '/cache-low.wav', coastUrl: '/cache-low-off.wav', anchorRpm: 2000 },
       { url: '/cache-high.wav', anchorRpm: 8000, crossfadeFromPreviousRpm: [3000, 3500] },
     ],
     throttleTransient: { url: '/cache-throttle.wav' },
@@ -106,7 +120,7 @@ test('预加载复用请求且不会提前下载当前转速不需要的高转�
 
   assert.deepEqual(
     requestedUrls.sort((left, right) => left.localeCompare(right)),
-    ['/cache-low.wav', '/cache-throttle.wav'],
+    ['/cache-low-off.wav', '/cache-low.wav', '/cache-throttle.wav'],
   );
 });
 
