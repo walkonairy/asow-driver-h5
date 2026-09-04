@@ -56,9 +56,14 @@ export function frameDeltaSeconds(previousMs: number, currentMs: number) {
   return clamp((currentMs - previousMs) / 1000, 0.008, 0.12);
 }
 
-export function updatePowerDemand(currentDemand: number, accelerationMs2: number, deltaSeconds: number) {
-  const targetDemand = clamp((accelerationMs2 - 0.8) / 6.2, 0, 1);
-  const timeConstant = targetDemand > currentDemand ? 0.1 : accelerationMs2 < -0.8 ? 0.12 : 0.75;
+export function updatePowerDemand(currentDemand: number, accelerationMs2: number, deltaSeconds: number, previousAccelerationMs2 = accelerationMs2) {
+  const sustainedDemand = clamp((accelerationMs2 - 0.8) / 6.2, 0, 1);
+  const accelerationRiseMs3 = Math.max(0, accelerationMs2 - previousAccelerationMs2) / Math.max(0.02, deltaSeconds);
+  const onsetDemand = clamp((accelerationRiseMs3 - 1.5) / 18, 0, 1) * 0.55;
+  const targetDemand = Math.max(sustainedDemand, onsetDemand);
+  const timeConstant = targetDemand > currentDemand
+    ? onsetDemand > sustainedDemand ? 0.07 : 0.1
+    : accelerationMs2 < -0.8 ? 0.12 : 0.75;
   const response = 1 - Math.exp(-Math.max(0, deltaSeconds) / timeConstant);
   return currentDemand + (targetDemand - currentDemand) * response;
 }
@@ -101,11 +106,28 @@ export function advanceRpm(
   return moveTowards(currentRpm, targetRpm, redline * rateFactor * clamp(deltaSeconds, 0, 0.12));
 }
 
-export function resolveEngineLoad(throttle: number, powerDemand: number, speedKmh: number, mode: DrivingMode, shifting = false) {
+export function resolveEngineLoad(
+  throttle: number,
+  powerDemand: number,
+  speedKmh: number,
+  mode: DrivingMode,
+  shifting = false,
+  accelerationMs2?: number,
+) {
   if (shifting) return 0.04;
   const requestedLoad = Math.max(clamp(throttle / 100, 0, 1), clamp(powerDemand, 0, 1) * 0.95);
-  if (mode !== 'traffic' || speedKmh < 0.8) return requestedLoad;
-  return Math.max(requestedLoad, 0.28 + clamp(speedKmh / 25, 0, 1) * 0.08);
+  if (mode === 'traffic' && speedKmh >= 0.8) {
+    return Math.max(requestedLoad, 0.28 + clamp(speedKmh / 25, 0, 1) * 0.08);
+  }
+  if (accelerationMs2 === undefined || speedKmh <= 10) return requestedLoad;
+
+  const roadSpeedRatio = clamp(speedKmh / 140, 0, 1);
+  const movingProgress = clamp((speedKmh - 10) / 20, 0, 1);
+  const smoothMovingProgress = movingProgress * movingProgress * (3 - 2 * movingProgress);
+  const cruiseLoad = (0.05 + 0.35 * roadSpeedRatio ** 1.55) * smoothMovingProgress;
+  const coastProgress = clamp((-accelerationMs2 - 0.05) / 0.65, 0, 1);
+  const coastFade = 1 - coastProgress * coastProgress * (3 - 2 * coastProgress);
+  return Math.max(requestedLoad, cruiseLoad * coastFade);
 }
 
 export function compensateAudioSpeed(
@@ -120,9 +142,13 @@ export function compensateAudioSpeed(
   return Math.max(0, speedKmh + predictedDeltaKmh);
 }
 
-export function applySimulationBrake(speed: number, deltaSeconds = 0.04) {
-  const brakingPerTick = Math.min(1.8, 0.9 + speed / 250);
-  return Math.max(0, speed - brakingPerTick * clamp(deltaSeconds / 0.04, 0, 3));
+export function approachSimulationSpeed(speedKmh: number, targetSpeedKmh: number, deltaSeconds: number) {
+  const difference = targetSpeedKmh - speedKmh;
+  if (Math.abs(difference) < 0.05) return targetSpeedKmh;
+  const rateKmhPerSecond = difference > 0
+    ? clamp(Math.abs(difference) * 0.16, 2.5, 12)
+    : clamp(Math.abs(difference) * 0.22, 3.5, 16);
+  return moveTowards(speedKmh, targetSpeedKmh, rateKmhPerSecond * clamp(deltaSeconds, 0, 0.12));
 }
 
 export function selectAutomaticGear(

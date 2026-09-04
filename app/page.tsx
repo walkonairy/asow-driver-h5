@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Gauge, LocateFixed, Radio, Volume2 } from 'lucide-react';
-import { advanceRpm, applySimulationBrake, compensateAudioSpeed, drivetrainRpm, frameDeltaSeconds, isCarBrowser, resolveEngineLoad, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand, type AudioOutputMode, type DrivingMode } from '@/lib/driving-model';
+import { advanceRpm, approachSimulationSpeed, compensateAudioSpeed, drivetrainRpm, frameDeltaSeconds, isCarBrowser, resolveEngineLoad, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand, type AudioOutputMode, type DrivingMode } from '@/lib/driving-model';
 import { GpsSpeedTracker } from '@/lib/gps-speed-tracker';
 import { clearOfflineResources, downloadOfflineResources, isOfflineProfileCached, markOfflineProfiles, uniqueOfflineUrls } from '@/lib/offline-cache';
 import { collectEngineAudioUrls, preloadEngineAudio, SampleEngine, type CarAudioTuning, type MechanicalTuning, type RpmLayerMode, type RpmLoopLayer, type RpmLoopTuning, type SampleEngineOptions, type StartupSound, type ThrottleTransient } from '@/lib/sample-engine';
@@ -33,6 +33,7 @@ type EngineProfile = {
 const publicPath = '/driver';
 const premiumAudioPath = `${publicPath}/audio/premium-demo`;
 const unityAudioPath = `${publicPath}/audio/unity-free`;
+const lfaAudioVersion = '20260904-seam1';
 const featuredProfileOrder = ['lfa-v10', 'r8-v10', 'wrx-flat4', 'cayenne-v8', 'camaro-zl1-v8', 'viper-gts-v10', 'rx8-rotary', 'macan-v6', 'a4-20t', 'bmw-e46-i6'];
 const mechanicalTrimDbByProfile: Record<string, number> = {
   'v8': 0,
@@ -60,11 +61,11 @@ const profiles: EngineProfile[] = ([
   { id: 'formula-v10', name: '方程式 V10', subtitle: '尖锐 · 万转竞赛声线', model: '3.0L V10 原型', cylinders: 10, idle: 5000, redline: 19000, topSpeed: 360, audioUrl: `${publicPath}/audio/free-demo/f1v10.wav`, sampleStart: 0, sampleEnd: 1, loadUrl: `${publicPath}/audio/free-demo/f1v10.wav`, coastUrl: `${publicPath}/audio/free-demo/f1v10.wav`, anchorRpm: 12250 },
   {
     id: 'lfa-v10', name: 'LFA 4.8 V10', subtitle: '机械声提前介入 · 三段 V10 循环', model: 'Lexus LFA 4.8 V10', cylinders: 10,
-    idle: 1000, redline: 9000, topSpeed: 325, audioUrl: `${premiumAudioPath}/lfa-v10-2000.wav`, sampleStart: 0, sampleEnd: 1,
+    idle: 1000, redline: 9000, topSpeed: 325, audioUrl: `${premiumAudioPath}/lfa-v10-2000.wav?v=${lfaAudioVersion}`, sampleStart: 0, sampleEnd: 1,
     rpmLayers: [
-      { url: `${premiumAudioPath}/lfa-v10-idle.wav`, anchorRpm: 800, playbackRate: [0.9, 2.3], lowpassHz: 2400 },
-      { url: `${premiumAudioPath}/lfa-v10-2000.wav`, anchorRpm: 2000, playbackRate: [0.68, 1.7], crossfadeFromPreviousRpm: [1250, 1450] },
-      { url: `${premiumAudioPath}/lfa-v10-8000.wav`, anchorRpm: 8000, playbackRate: [0.42, 1.25], crossfadeFromPreviousRpm: [1500, 2500] },
+      { url: `${premiumAudioPath}/lfa-v10-idle.wav?v=${lfaAudioVersion}`, anchorRpm: 800, playbackRate: [0.9, 2.3], lowpassHz: 2400 },
+      { url: `${premiumAudioPath}/lfa-v10-2000.wav?v=${lfaAudioVersion}`, anchorRpm: 2000, playbackRate: [0.68, 1.7], crossfadeFromPreviousRpm: [1250, 1450] },
+      { url: `${premiumAudioPath}/lfa-v10-8000.wav?v=${lfaAudioVersion}`, anchorRpm: 8000, playbackRate: [0.42, 1.25], crossfadeFromPreviousRpm: [1500, 2500] },
     ],
     carAudioTuning: { lowpassBaseHz: 12500, bassDb: 0.5, presenceDb: -1.2 },
   },
@@ -241,11 +242,10 @@ export default function Home() {
   const [welcomeOpen, setWelcomeOpen] = useState(true);
   const [running, setRunning] = useState(false);
   const [audioStatus, setAudioStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  const [acceleratorPressed, setAcceleratorPressed] = useState(false);
-  const [brakePressed, setBrakePressed] = useState(false);
   const [throttle, setThrottle] = useState(0);
   const [powerDemand, setPowerDemand] = useState(0);
   const [speed, setSpeed] = useState(0);
+  const [targetSpeed, setTargetSpeed] = useState(0);
   const [rpm, setRpm] = useState(profile.idle);
   const [gear, setGear] = useState(1);
   const [gearbox, setGearbox] = useState<'auto' | 'manual'>('auto');
@@ -267,7 +267,9 @@ export default function Home() {
   const activeProfileRef = useRef(profile);
   const throttleRef = useRef(0);
   const powerDemandRef = useRef(0);
+  const accelerationRef = useRef(0);
   const speedRef = useRef(0);
+  const targetSpeedRef = useRef(0);
   const soundSpeedRef = useRef(0);
   const gearRef = useRef(1);
   const rpmRef = useRef(profile.idle);
@@ -304,9 +306,10 @@ export default function Home() {
     }
     gpsTrackerRef.current.reset();
     powerDemandRef.current = 0;
+    accelerationRef.current = 0;
+    targetSpeedRef.current = 0;
     setPowerDemand(0);
-    setAcceleratorPressed(false);
-    setBrakePressed(false);
+    setTargetSpeed(0);
     setGpsActive(true);
     setGpsLabel('GPS 搜索中');
     return true;
@@ -408,6 +411,13 @@ export default function Home() {
     }
   }, [drivingMode, gearbox, latencyTrimMs, outputMode, preferencesReady, profile.id]);
 
+  useEffect(() => {
+    const maximum = Math.floor(profile.topSpeed / 5) * 5;
+    if (targetSpeedRef.current <= maximum) return;
+    targetSpeedRef.current = maximum;
+    setTargetSpeed(maximum);
+  }, [profile.topSpeed]);
+
   function beginShift(nextGear: number) {
     if (nextGear === gearRef.current || shiftingRef.current) return;
     shiftingRef.current = true;
@@ -493,16 +503,15 @@ export default function Home() {
 
       if (!gpsActive) {
         const previousSpeed = nextSpeed;
-        const frameScale = deltaSeconds / 0.04;
-        if (brakePressed) {
-          nextThrottle = Math.max(0, nextThrottle - 12 * frameScale);
-          nextSpeed = applySimulationBrake(nextSpeed, deltaSeconds);
-        } else {
-          nextThrottle = acceleratorPressed ? Math.min(100, nextThrottle + 7 * frameScale) : Math.max(0, nextThrottle - 5 * frameScale);
-          const acceleration = Math.max(0.42, 1.2 - nextSpeed / 380);
-          nextSpeed = acceleratorPressed ? Math.min(profile.topSpeed, nextSpeed + acceleration * frameScale) : Math.max(0, nextSpeed - 0.48 * frameScale);
-        }
+        const simulationTarget = Math.min(profile.topSpeed, targetSpeedRef.current);
+        nextSpeed = approachSimulationSpeed(nextSpeed, simulationTarget, deltaSeconds);
         nextAcceleration = (nextSpeed - previousSpeed) / 3.6 / deltaSeconds;
+        const holdingSpeed = Math.abs(simulationTarget - nextSpeed) < 0.1;
+        nextThrottle = nextSpeed < 1
+          ? 0
+          : nextAcceleration > 0.05
+            ? Math.min(100, 10 + nextAcceleration * 16)
+            : holdingSpeed ? 10 : 0;
         throttleRef.current = nextThrottle;
         speedRef.current = nextSpeed;
         setThrottle(nextThrottle);
@@ -523,7 +532,14 @@ export default function Home() {
       soundSpeedRef.current = nextSoundSpeed;
       setSoundSpeed(nextSoundSpeed);
 
-      const nextPowerDemand = updatePowerDemand(powerDemandRef.current, nextAcceleration, deltaSeconds);
+      const predictiveDynamics = profile.id === 'lfa-v10';
+      const nextPowerDemand = updatePowerDemand(
+        powerDemandRef.current,
+        nextAcceleration,
+        deltaSeconds,
+        predictiveDynamics ? accelerationRef.current : nextAcceleration,
+      );
+      accelerationRef.current = nextAcceleration;
       powerDemandRef.current = nextPowerDemand;
       setPowerDemand(nextPowerDemand);
 
@@ -538,11 +554,12 @@ export default function Home() {
       setRpm(nextRpm);
     }, 40);
     return () => window.clearInterval(timer);
-  }, [acceleratorPressed, brakePressed, drivingMode, gearbox, gpsActive, latencyTrimMs, outputMode, profile, running]);
+  }, [drivingMode, gearbox, gpsActive, latencyTrimMs, outputMode, profile, running]);
 
   useEffect(() => {
-    engineRef.current?.setDynamics(rpm, profile.redline, resolveEngineLoad(throttle, powerDemand, soundSpeed, drivingMode, shifting), soundSpeed, drivingMode === 'traffic' ? 'idle-high' : 'normal', shifting);
-  }, [drivingMode, powerDemand, profile.redline, rpm, shifting, soundSpeed, throttle]);
+    const acceleration = profile.id === 'lfa-v10' ? accelerationRef.current : undefined;
+    engineRef.current?.setDynamics(rpm, profile.redline, resolveEngineLoad(throttle, powerDemand, soundSpeed, drivingMode, shifting, acceleration), soundSpeed, drivingMode === 'traffic' ? 'idle-high' : 'normal', shifting);
+  }, [drivingMode, powerDemand, profile.id, profile.redline, rpm, shifting, soundSpeed, throttle]);
 
   async function chooseProfile(nextProfile: EngineProfile) {
     if (activeProfileRef.current.id === nextProfile.id && running) {
@@ -558,8 +575,6 @@ export default function Home() {
     const request = ++audioRequestRef.current;
     pendingEngineRef.current?.stop();
     const previousEngine = engineRef.current;
-    setAcceleratorPressed(false);
-    setBrakePressed(false);
     setRunning(Boolean(previousEngine));
     setAudioStatus('loading');
     const engine = new SampleEngine();
@@ -572,7 +587,8 @@ export default function Home() {
         return;
       }
       const nextRpm = drivetrainRpm(soundSpeedRef.current, gearRef.current, throttleRef.current, nextProfile, powerDemandRef.current, drivingMode);
-      engine.setDynamics(nextRpm, nextProfile.redline, resolveEngineLoad(throttleRef.current, powerDemandRef.current, soundSpeedRef.current, drivingMode), soundSpeedRef.current, drivingMode === 'traffic' ? 'idle-high' : 'normal');
+      const acceleration = nextProfile.id === 'lfa-v10' ? accelerationRef.current : undefined;
+      engine.setDynamics(nextRpm, nextProfile.redline, resolveEngineLoad(throttleRef.current, powerDemandRef.current, soundSpeedRef.current, drivingMode, false, acceleration), soundSpeedRef.current, drivingMode === 'traffic' ? 'idle-high' : 'normal');
       pendingEngineRef.current = null;
       engineRef.current = engine;
       activeProfileRef.current = nextProfile;
@@ -607,30 +623,18 @@ export default function Home() {
     soundSpeedRef.current = 0;
     throttleRef.current = 0;
     powerDemandRef.current = 0;
+    accelerationRef.current = 0;
+    targetSpeedRef.current = 0;
     setSpeed(0);
     setSoundSpeed(0);
     setThrottle(0);
     setPowerDemand(0);
+    setTargetSpeed(0);
   }
 
   function toggleGps() {
     if (gpsActive) stopGps();
     else startGps();
-  }
-
-  function pressAccelerator(event: ReactPointerEvent<HTMLButtonElement>) {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    engineRef.current?.triggerThrottleTransient(1);
-    setBrakePressed(false);
-    setAcceleratorPressed(true);
-  }
-
-  function pressBrake(event: ReactPointerEvent<HTMLButtonElement>) {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setAcceleratorPressed(false);
-    setBrakePressed(true);
   }
 
   function shift(nextGear: number) {
@@ -680,6 +684,8 @@ export default function Home() {
   }
 
   const rpmRatio = Math.min(1, rpm / profile.redline);
+  const simulationMaxSpeed = Math.floor(profile.topSpeed / 5) * 5;
+  const targetSpeedProgress = (targetSpeed / simulationMaxSpeed) * 100;
   const currentProfileDownloaded = downloadedProfileIds.has(profile.id);
   const allProfilesDownloaded = downloadedProfileIds.size === profiles.length;
 
@@ -733,7 +739,7 @@ export default function Home() {
           <div className="drive-console">
             <div className="telemetry-row">
               <div><span>油门开度</span><strong>{Math.round(throttle)}%</strong></div>
-              <div><span>速度来源</span><strong>{gpsActive ? 'GPS 实时车速' : '长按模拟'}</strong></div>
+              <div><span>速度来源</span><strong>{gpsActive ? 'GPS 实时车速' : '目标速度滑块'}</strong></div>
               <div><span>定位状态</span><strong>{gpsLabel}</strong></div>
             </div>
 
@@ -752,47 +758,30 @@ export default function Home() {
               <div className="redline" aria-hidden="true">红线 {Math.round(profile.redline / 100) / 10}K</div>
             </div>
 
-            <div className="control-deck pedal-deck">
-              <button
-                className={`accelerator-button ${acceleratorPressed ? 'is-pressed' : ''}`}
+            <div className={`control-deck speed-control ${!running || gpsActive ? 'is-disabled' : ''}`}>
+              <div className="speed-control-heading">
+                <div><span>模拟目标速度</span><small>{gpsActive ? 'GPS 模式下自动控制' : running ? '拖动后平顺接近并保持该速度' : '先在左侧选择声浪'}</small></div>
+                <strong>{Math.round(targetSpeed)}<small> km/h</small></strong>
+              </div>
+              <input
+                className="speed-slider"
+                type="range"
+                min="0"
+                max={simulationMaxSpeed}
+                step="5"
+                value={targetSpeed}
                 disabled={!running || gpsActive}
-                onPointerDown={pressAccelerator}
-                onPointerUp={() => setAcceleratorPressed(false)}
-                onPointerCancel={() => setAcceleratorPressed(false)}
-                onLostPointerCapture={() => setAcceleratorPressed(false)}
-                onKeyDown={(event) => {
-                  if (event.key === ' ' || event.key === 'Enter') {
-                    event.preventDefault();
-                    if (!event.repeat) engineRef.current?.triggerThrottleTransient(1);
-                    setBrakePressed(false);
-                    setAcceleratorPressed(true);
-                  }
+                aria-label="模拟目标速度"
+                style={{ backgroundImage: `linear-gradient(90deg, #ffb000 0%, #ffb000 ${targetSpeedProgress}%, rgba(255,255,255,.12) ${targetSpeedProgress}%, rgba(255,255,255,.12) 100%)` }}
+                onChange={(event) => {
+                  const nextTarget = Number(event.currentTarget.value);
+                  targetSpeedRef.current = nextTarget;
+                  setTargetSpeed(nextTarget);
                 }}
-                onKeyUp={() => setAcceleratorPressed(false)}
-                onContextMenu={(event) => event.preventDefault()}
-              >
-                <span>{acceleratorPressed ? '全油门加速中' : '按住油门'}</span>
-                <small>{gpsActive ? 'GPS 模式下自动控制' : running ? '松开后自动减速' : '先在左侧选择声浪'}</small>
-              </button>
-              <button
-                className={`brake-button ${brakePressed ? 'is-pressed' : ''}`}
-                disabled={!running || gpsActive}
-                onPointerDown={pressBrake}
-                onPointerUp={() => setBrakePressed(false)}
-                onPointerCancel={() => setBrakePressed(false)}
-                onLostPointerCapture={() => setBrakePressed(false)}
-                onKeyDown={(event) => {
-                  if (event.key === ' ' || event.key === 'Enter') {
-                    setAcceleratorPressed(false);
-                    setBrakePressed(true);
-                  }
-                }}
-                onKeyUp={() => setBrakePressed(false)}
-                onContextMenu={(event) => event.preventDefault()}
-              >
-                <span>{brakePressed ? '强力制动中' : '按住刹车'}</span>
-                <small>{gpsActive ? 'GPS 模式下自动控制' : running ? '松开停止制动' : '先在左侧选择声浪'}</small>
-              </button>
+              />
+              <div className="speed-slider-scale" aria-hidden="true">
+                {[0, 60, 100, 140, simulationMaxSpeed].map((mark) => <span key={mark} style={{ left: `${(mark / simulationMaxSpeed) * 100}%` }}>{mark}</span>)}
+              </div>
             </div>
 
             <div className="secondary-controls">

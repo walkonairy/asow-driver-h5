@@ -149,60 +149,66 @@ button { color: inherit; }
 .telemetry-row span, .footer-note { color: #6f7378; font: 600 9px var(--font-geist-mono), monospace; letter-spacing: .15em; }
 .telemetry-row strong { font: 600 12px var(--font-geist-mono), monospace; letter-spacing: .1em; }
 
-.dial-wrap { position: relative; width: min(480px, 54vw); aspect-ratio: 1; margin: clamp(-4px, 0vh, 12px) auto -10px; display: grid; place-items: center; }
+.dial-wrap { position: relative; width: min(430px, 48vw); aspect-ratio: 1; margin: clamp(-4px, 0vh, 12px) auto -8px; display: grid; place-items: center; }
 .dial { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(137deg); overflow: visible; }
 .dial circle { fill: none; stroke-width: 4; stroke-linecap: butt; stroke-dasharray: 100; }
 .dial-track { stroke: rgba(255,255,255,.10); }
 .dial-progress { stroke: #ffb000; stroke-dashoffset: 100; transition: stroke-dashoffset .16s linear; filter: drop-shadow(0 0 8px rgba(255,176,0,.5)); }
 .dial-content { position: relative; display: flex; flex-direction: column; align-items: center; }
 .gear-label { color: #6f7378; font: 600 9px var(--font-geist-mono), monospace; letter-spacing: .2em; }
-.gear { margin-top: 2px; color: #ffb000; font: 300 clamp(38px, 6vw, 62px) var(--font-geist-mono), monospace; line-height: 1; }
-.speed { font-size: clamp(74px, 15vw, 142px); font-weight: 250; line-height: .86; letter-spacing: -.08em; margin-left: -.08em; font-variant-numeric: tabular-nums; }
-.unit { margin-top: 13px; color: #808388; font: 600 10px var(--font-geist-mono), monospace; letter-spacing: .22em; }
-.rpm { margin-top: 20px; display: flex; align-items: center; gap: 7px; font: 600 11px var(--font-geist-mono), monospace; letter-spacing: .12em; }
+.gear { margin-top: 2px; color: #ffb000; font: 300 clamp(34px, 5vw, 54px) var(--font-geist-mono), monospace; line-height: 1; }
+.speed { font-size: clamp(68px, 12vw, 126px); font-weight: 250; line-height: .86; letter-spacing: -.08em; margin-left: -.08em; font-variant-numeric: tabular-nums; }
+.unit { margin-top: 11px; color: #808388; font: 600 10px var(--font-geist-mono), monospace; letter-spacing: .22em; }
+.rpm { margin-top: 16px; display: flex; align-items: center; gap: 7px; font: 600 11px var(--font-geist-mono), monospace; letter-spacing: .12em; }
 .rpm svg { color: #ffb000; }
 .redline { position: absolute; right: -2%; top: 47%; color: #ff3b30; font: 700 8px var(--font-geist-mono), monospace; transform: rotate(78deg); letter-spacing: .12em; }
 
 .control-deck { width: min(620px, 100%); position: relative; z-index: 2; }
-.pedal-deck { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.accelerator-button, .brake-button { width: 100%; min-height: 72px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: 0 20px; cursor: pointer; touch-action: none; user-select: none; transition: background .12s, border-color .12s, transform .12s; }
-.accelerator-button { border: 1px solid rgba(255,176,0,.42); background: linear-gradient(120deg, rgba(255,176,0,.08), rgba(255,176,0,.02)); color: #ffb000; }
-.brake-button { border: 1px solid rgba(255,59,48,.42); background: linear-gradient(120deg, rgba(255,59,48,.09), rgba(255,59,48,.02)); color: #ff6259; }
-.accelerator-button span, .brake-button span { font: 800 14px var(--font-geist-mono), monospace; letter-spacing: .08em; }
-.accelerator-button small, .brake-button small { margin-top: 6px; color: #8c8f93; font-size: 10px; letter-spacing: .05em; }
-.accelerator-button.is-pressed { background: #ffb000; color: #08090a; border-color: #ffb000; transform: translateY(2px); box-shadow: 0 0 32px rgba(255,176,0,.24); }
-.brake-button.is-pressed { background: #ff3b30; color: #08090a; border-color: #ff3b30; transform: translateY(2px); box-shadow: 0 0 32px rgba(255,59,48,.24); }
-.accelerator-button.is-pressed small, .brake-button.is-pressed small { color: rgba(8,9,10,.65); }
-.accelerator-button:disabled, .brake-button:disabled { opacity: .32; cursor: not-allowed; }
-.secondary-controls { width: min(620px, 100%); margin-top: 22px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; }
+.speed-control { min-height: 96px; padding: 14px 18px 11px; border: 1px solid rgba(255,176,0,.32); background: linear-gradient(115deg, rgba(255,176,0,.075), rgba(255,255,255,.012) 68%); transition: opacity .18s, border-color .18s; }
+.speed-control.is-disabled { opacity: .38; border-color: rgba(255,255,255,.12); }
+.speed-control-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.speed-control-heading > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.speed-control-heading span { color: #ffb000; font: 800 12px var(--font-geist-mono), monospace; letter-spacing: .1em; }
+.speed-control-heading > div small { color: #85898d; font-size: 10px; letter-spacing: .05em; }
+.speed-control-heading strong { flex: none; color: #f5f2ea; font: 500 24px var(--font-geist-mono), monospace; font-variant-numeric: tabular-nums; }
+.speed-control-heading strong small { color: #777b80; font-size: 9px; letter-spacing: .05em; }
+.speed-slider { appearance: none; width: 100%; height: 32px; margin: 4px 0 0; border: 0; outline: none; background-color: transparent; background-repeat: no-repeat; background-position: center; background-size: 100% 6px; cursor: ew-resize; touch-action: none; }
+.speed-slider::-webkit-slider-thumb { appearance: none; width: 32px; height: 32px; border: 5px solid #0b0c0d; border-radius: 50%; background: #ffb000; box-shadow: 0 0 0 1px rgba(255,176,0,.65), 0 0 18px rgba(255,176,0,.3); }
+.speed-slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px #0b0c0d, 0 0 0 5px #f5f2ea, 0 0 20px rgba(255,176,0,.35); }
+.speed-slider:disabled { cursor: not-allowed; }
+.speed-slider-scale { position: relative; height: 10px; margin-top: -2px; color: #5f6368; font: 600 8px var(--font-geist-mono), monospace; }
+.speed-slider-scale span { position: absolute; transform: translateX(-50%); }
+.speed-slider-scale span:first-child { transform: none; }
+.speed-slider-scale span:last-child { transform: translateX(-100%); }
+.secondary-controls { width: min(620px, 100%); margin-top: 16px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; }
 .gearbox-toggle { display: flex; border: 1px solid rgba(255,255,255,.12); padding: 3px; }
-.gearbox-toggle button, .gps-button, .paddles button { border: 0; background: transparent; color: #73777b; height: 32px; padding: 0 11px; font: 700 9px var(--font-geist-mono), monospace; letter-spacing: .1em; cursor: pointer; }
+.gearbox-toggle button, .gps-button, .paddles button { border: 0; background: transparent; color: #73777b; height: 42px; padding: 0 15px; font: 700 12px var(--font-geist-mono), monospace; letter-spacing: .08em; cursor: pointer; }
 .gearbox-toggle button.active { background: #f4f1ea; color: #08090a; }
 .paddles { justify-self: center; display: flex; gap: 8px; }
 .paddles button { border: 1px solid rgba(255,255,255,.12); display: flex; align-items: center; gap: 5px; }
-.paddles svg, .gps-button svg { width: 13px; }
+.paddles svg, .gps-button svg { width: 15px; }
 .paddles button:disabled { opacity: .28; cursor: not-allowed; }
 .gps-button { border: 1px solid rgba(255,255,255,.12); display: flex; align-items: center; gap: 7px; }
 .gps-button.active { color: #65d6e8; border-color: rgba(101,214,232,.5); }
 
-.drive-settings { width: min(620px, 100%); margin-top: 16px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.018); }
-.setting-row { min-height: 52px; padding: 8px 10px 8px 13px; display: grid; grid-template-columns: 178px minmax(0, 1fr); align-items: center; gap: 12px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.drive-settings { width: min(620px, 100%); margin-top: 14px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.018); }
+.setting-row { min-height: 62px; padding: 9px 11px 9px 14px; display: grid; grid-template-columns: 190px minmax(0, 1fr); align-items: center; gap: 12px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .setting-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.setting-copy span, .latency-control span { color: #a6a8aa; font: 700 9px var(--font-geist-mono), monospace; letter-spacing: .12em; }
-.setting-copy small { overflow: hidden; color: #666a6f; font-size: 8px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+.setting-copy span, .latency-control span { color: #a6a8aa; font: 700 12px var(--font-geist-mono), monospace; letter-spacing: .09em; }
+.setting-copy small { overflow: hidden; color: #74787d; font-size: 10px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 .setting-options { min-width: 0; margin: 0; display: grid; padding: 3px; border: 1px solid rgba(255,255,255,.1); }
 .setting-options legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .driving-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .output-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.setting-options button { min-width: 0; height: 28px; padding: 0 7px; border: 0; background: transparent; color: #73777b; font: 700 8px var(--font-geist-mono), monospace; letter-spacing: .06em; white-space: nowrap; cursor: pointer; }
+.setting-options button { min-width: 0; height: 40px; padding: 0 8px; border: 0; background: transparent; color: #85898d; font: 700 11px var(--font-geist-mono), monospace; letter-spacing: .04em; white-space: nowrap; cursor: pointer; }
 .setting-options button.active { background: #ffb000; color: #08090a; box-shadow: 0 0 16px rgba(255,176,0,.16); }
-.latency-control { min-height: 38px; padding: 7px 13px; display: grid; grid-template-columns: 178px minmax(100px, 1fr) 48px; align-items: center; gap: 12px; }
+.latency-control { min-height: 48px; padding: 8px 14px; display: grid; grid-template-columns: 190px minmax(100px, 1fr) 48px; align-items: center; gap: 12px; }
 .latency-control input { width: 100%; accent-color: #ffb000; cursor: pointer; }
-.latency-control strong { color: #ffb000; font: 700 9px var(--font-geist-mono), monospace; text-align: right; }
+.latency-control strong { color: #ffb000; font: 700 12px var(--font-geist-mono), monospace; text-align: right; }
 .offline-setting { border-bottom: 0; }
 .offline-setting progress { width: 100%; height: 3px; margin-top: 3px; border: 0; accent-color: #ffb000; }
 .offline-actions { min-width: 0; display: flex; justify-content: flex-end; gap: 6px; }
-.offline-actions button { min-height: 30px; padding: 0 10px; border: 1px solid rgba(255,176,0,.32); background: rgba(255,176,0,.08); color: #ffb000; font: 700 8px var(--font-geist-mono), monospace; letter-spacing: .04em; cursor: pointer; }
+.offline-actions button { min-height: 40px; padding: 0 11px; border: 1px solid rgba(255,176,0,.32); background: rgba(255,176,0,.08); color: #ffb000; font: 700 11px var(--font-geist-mono), monospace; letter-spacing: .03em; cursor: pointer; }
 .offline-actions button:disabled { opacity: .34; cursor: not-allowed; }
 .offline-actions .clear-downloads { border-color: rgba(255,255,255,.1); background: transparent; color: #777b80; }
 
@@ -229,7 +235,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   .sound-list { margin-top: 14px; flex-direction: row; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; scrollbar-width: none; }
   .sound-list::-webkit-scrollbar { display: none; }
   .sound-option { min-width: 220px; scroll-snap-align: start; }
-  .dial-wrap { width: min(460px, 72vw); }
+  .dial-wrap { width: min(420px, 66vw); }
 }
 
 @media (max-width: 720px) {
@@ -253,15 +259,15 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   .telemetry-row { padding-inline: 0; }
   .telemetry-row span { font-size: 7px; }
   .telemetry-row strong { max-width: 88px; overflow: hidden; text-overflow: ellipsis; font-size: 8px; }
-  .dial-wrap { width: min(420px, 100vw); margin-top: -2px; }
-  .control-deck { margin-top: -12px; }
-  .accelerator-button, .brake-button { min-height: 82px; align-items: center; padding-inline: 10px; }
+  .dial-wrap { width: min(370px, 94vw); margin-top: -2px; }
+  .control-deck { margin-top: -6px; }
+  .speed-control { min-height: 104px; padding-inline: 14px; }
   .secondary-controls { grid-template-columns: 1fr auto; }
   .paddles { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }
   .paddles button { flex: 1; justify-content: center; }
   .gps-button { justify-self: end; }
   .drive-settings { margin-top: 14px; }
-  .setting-row { grid-template-columns: 1fr; gap: 7px; padding-block: 9px; }
+  .setting-row { grid-template-columns: 1fr; gap: 8px; padding-block: 11px; }
   .setting-copy small { white-space: normal; }
   .latency-control { grid-template-columns: auto minmax(90px, 1fr) 46px; }
   .offline-actions { justify-content: stretch; }

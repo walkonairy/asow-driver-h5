@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceRpm, applySimulationBrake, compensateAudioSpeed, drivetrainRpm, frameDeltaSeconds, isCarBrowser, resolveEngineLoad, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '../lib/driving-model.ts';
+import { advanceRpm, approachSimulationSpeed, compensateAudioSpeed, drivetrainRpm, frameDeltaSeconds, isCarBrowser, resolveEngineLoad, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '../lib/driving-model.ts';
 
 const profile = { idle: 850, redline: 9000, topSpeed: 315 };
 
@@ -38,6 +38,24 @@ test('快速加速会短暂提高动力需求和目标转速', () => {
   assert.ok(demand > 0.6);
   assert.ok(accelerationRpm > steadyRpm + profile.redline * 0.07);
   assert.ok(accelerationRpm < steadyRpm + profile.redline * 0.09);
+});
+
+test('加速度刚开始上升时提前建立动力需求', () => {
+  const steadyAcceleration = updatePowerDemand(0, 0.9, 0.04, 0.9);
+  const risingAcceleration = updatePowerDemand(0, 0.9, 0.04, 0);
+
+  assert.ok(risingAcceleration > 0.2);
+  assert.ok(risingAcceleration > steadyAcceleration);
+});
+
+test('LFA 高速巡航保持道路负载且减速时释放负载', () => {
+  const cruisingLoad = resolveEngineLoad(10, 0, 100, 'adaptive', false, 0);
+  const highSpeedLoad = resolveEngineLoad(10, 0, 120, 'adaptive', false, 0);
+  const coastingLoad = resolveEngineLoad(0, 0, 100, 'adaptive', false, -1);
+
+  assert.ok(cruisingLoad > 0.23 && cruisingLoad < 0.3);
+  assert.ok(highSpeedLoad > cruisingLoad);
+  assert.equal(coastingLoad, 0);
 });
 
 test('LFA 低速大油门保持在受控的机械声介入区', () => {
@@ -130,9 +148,15 @@ test('GPS 只有连续二十秒没有新定位才重建监听', () => {
   assert.equal(shouldRestartGpsTracking(30000, 0, 10000), true);
 });
 
-test('模拟刹车快速减速且不会产生负速度', () => {
-  assert.equal(applySimulationBrake(100), 98.7);
-  assert.ok(Math.abs(applySimulationBrake(applySimulationBrake(100, 0.02), 0.02) - 98.7) < 0.01);
-  assert.equal(applySimulationBrake(300), 298.2);
-  assert.equal(applySimulationBrake(0.5), 0);
+test('模拟速度平滑接近滑块目标且不会越过目标', () => {
+  let speed = 0;
+  for (let index = 0; index < 1000; index += 1) {
+    speed = approachSimulationSpeed(speed, 100, 0.04);
+    assert.ok(speed <= 100);
+  }
+  assert.equal(speed, 100);
+  assert.equal(approachSimulationSpeed(100, 100, 0.04), 100);
+
+  const slowing = approachSimulationSpeed(100, 60, 0.04);
+  assert.ok(slowing < 100 && slowing >= 60);
 });
