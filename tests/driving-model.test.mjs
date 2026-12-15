@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceRpm, approachSimulationSpeed, compensateAudioSpeed, drivetrainRpm, frameDeltaSeconds, isCarBrowser, resolveEngineLoad, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '../lib/driving-model.ts';
+import { advanceFreeRevRpm, advanceRpm, approachSimulationSpeed, compensateAudioSpeed, drivetrainRpm, frameDeltaSeconds, isCarBrowser, resolveEngineLoad, selectAutomaticGear, shouldRestartGpsTracking, updatePowerDemand } from '../lib/driving-model.ts';
 
 const profile = { idle: 850, redline: 9000, topSpeed: 315 };
 
@@ -91,6 +91,36 @@ test('平顺、自适应和激进模式依次提高转速追赶速度', () => {
 
   assert.ok(smooth < adaptive);
   assert.ok(adaptive < aggressive);
+});
+
+test('原地补油在不同帧率下达到相同转速，松开后自然回落', () => {
+  const rev = (rpm, held, seconds) => advanceFreeRevRpm(rpm, profile, held, seconds, 'adaptive');
+  let rpm = profile.idle;
+  for (let i = 0; i < 8; i++) rpm = rev(rpm, true, 0.02);
+  const slowerFrames = rev(rev(profile.idle, true, 0.08), true, 0.08);
+  assert.ok(rpm > profile.idle + 1000);
+  assert.ok(Math.abs(rpm - slowerFrames) < 1);
+  const falling = rev(rpm, false, 0.08);
+  const lower = rev(falling, false, 0.08);
+  assert.ok(rpm - falling > falling - lower);
+  assert.ok(rev(lower, true, 0.02) > lower);
+  for (let i = 0; i < 50; i++) rpm = rev(rpm, false, 0.04);
+  assert.equal(rpm, profile.idle);
+});
+
+test('持续轰油逐渐靠近上限，再次按下从当前转速接续', () => {
+  for (const mode of ['traffic', 'smooth', 'adaptive', 'aggressive']) {
+    let rpm = profile.idle;
+    for (let i = 0; i < 100; i++) {
+      const next = advanceFreeRevRpm(rpm, profile, true, 0.02, mode);
+      assert.ok(next >= rpm && next <= profile.redline * 0.96);
+      rpm = next;
+    }
+    assert.equal(rpm, profile.redline * 0.96);
+    const released = advanceFreeRevRpm(rpm, profile, false, 0.1, mode);
+    const pressed = advanceFreeRevRpm(released, profile, true, 0.02, mode);
+    assert.ok(released < pressed && pressed < rpm);
+  }
 });
 
 test('三种道路模式采用不同的升挡和保挡策略', () => {

@@ -106,6 +106,31 @@ export function advanceRpm(
   return moveTowards(currentRpm, targetRpm, redline * rateFactor * clamp(deltaSeconds, 0, 0.12));
 }
 
+// A free engine spins up fastest near idle and loses speed fastest near redline.
+// Derive the phase from RPM so releasing or pressing again continues from the
+// current speed, even if the browser delivered a late frame.
+export function advanceFreeRevRpm(
+  currentRpm: number,
+  profile: DrivetrainProfile,
+  pressed: boolean,
+  deltaSeconds: number,
+  mode: DrivingMode,
+) {
+  const range = profile.redline * 0.96 - profile.idle;
+  if (range <= 0) return profile.idle;
+  const progress = clamp((currentRpm - profile.idle) / range, 0, 1);
+  const elapsed = clamp(deltaSeconds, 0, 0.12);
+  const tuning = drivingModeTuning[mode];
+  if (pressed) {
+    const riseSeconds = 0.8 / tuning.risingRate;
+    const phase = Math.asin(progress) + (Math.PI / 2) * elapsed / riseSeconds;
+    return profile.idle + range * Math.sin(Math.min(Math.PI / 2, phase));
+  }
+  const coastSeconds = 0.9 / tuning.fallingRate;
+  const remaining = Math.max(0, Math.sqrt(progress) - elapsed / coastSeconds);
+  return profile.idle + range * remaining ** 2;
+}
+
 export function resolveEngineLoad(
   throttle: number,
   powerDemand: number,

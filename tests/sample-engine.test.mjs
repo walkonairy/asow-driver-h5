@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceThrottleTransientGate, createThrottleTransientGate, preloadEngineAudio, resolveInitialRpmLayerIndices, resolveMechanicalGain, resolveRpmLayerLoadGains, resolveRpmLayerMix, resolveThrottleTransientWindow, resolveTrafficRpmLayerMix } from '../lib/sample-engine.ts';
+import { advanceThrottleTransientGate, createThrottleTransientGate, preloadEngineAudio, resolveInitialRpmLayerIndices, resolveMechanicalGain, resolveRpmLayerLoadGains, resolveRpmLayerMix, resolveSingleLoopRate, resolveThrottleTransientWindow, resolveTrafficRpmLayerMix } from '../lib/sample-engine.ts';
 
 const twoLayers = [
   { url: '/low.wav', anchorRpm: 2000, trimDb: 2, playbackRate: [0.68, 1.7] },
@@ -61,16 +61,21 @@ test('怠速层与 2000 转层交叉时有效音高保持连续', () => {
   assert.ok(mismatch < 0.02);
 });
 
-test('LFA 低速大油门进入目标转速后机械层成为主体', () => {
+test('LFA 机械层在低转介入时连续跟随转速，拥堵模式保留高转声线', () => {
   const layers = [
     { url: '/idle.wav', anchorRpm: 800, playbackRate: [0.9, 2.3] },
     { url: '/2000.wav', anchorRpm: 2000, playbackRate: [0.68, 1.7], crossfadeFromPreviousRpm: [1250, 1450] },
-    { url: '/8000.wav', anchorRpm: 8000, playbackRate: [0.42, 1.25], crossfadeFromPreviousRpm: [1500, 2500] },
+    { url: '/8000.wav', anchorRpm: 8000, playbackRate: [1500 / 8000, 1.25], trafficMinimumRate: 0.42, crossfadeFromPreviousRpm: [1500, 2500] },
   ];
   const mix = resolveRpmLayerMix(2100, layers);
 
   assert.ok(mix[2].weight > mix[1].weight);
   assert.equal(mix[0].weight, 0);
+  for (const rpm of [1500, 1900, 2100, 2500, 3000, 3400]) {
+    const highLayer = resolveRpmLayerMix(rpm, layers)[2];
+    assert.ok(Math.abs(highLayer.playbackRate * 8000 - rpm) < 1);
+  }
+  assert.equal(resolveTrafficRpmLayerMix(2100, 4, layers)[2].playbackRate, 0.42);
 });
 
 test('每层响度修正使用分贝换算且不改变等功率权重', () => {
@@ -118,6 +123,18 @@ test('普通模式换挡时发动机循环音高短暂回落', () => {
   const shifting = resolveRpmLayerMix(5000, twoLayers, 0.9);
 
   assert.ok(shifting[1].playbackRate < running[1].playbackRate);
+});
+
+test('单转速采样低转补油时音高连续上升，中高转回到录音倍率', () => {
+  for (const carAudio of [false, true]) {
+    const rate = (rpm) => resolveSingleLoopRate(rpm, 5000, carAudio, false);
+    assert.ok(rate(780) < rate(1200));
+    assert.ok(rate(1200) < rate(1550));
+    assert.ok(rate(1550) < rate(2300));
+    assert.equal(rate(5000), 1);
+    assert.equal(rate(9000), carAudio ? 1.42 : 1.55);
+    assert.ok(resolveSingleLoopRate(5000, 5000, carAudio, true) < rate(5000));
+  }
 });
 
 test('负载与滑行录音按照油门做等功率交叉混音', () => {
@@ -203,6 +220,18 @@ test('油门负载越过阈值时只触发一次机械起音', () => {
   assert.equal(triggered.trigger, true);
   assert.ok(triggered.strength >= 0.55 && triggered.strength <= 1);
   assert.equal(sustained.trigger, false);
+});
+
+test('保持油门换挡不会重复触发起音，真实收油后仍可再次触发', () => {
+  const idle = advanceThrottleTransientGate(createThrottleTransientGate(), 0, 0);
+  const press = advanceThrottleTransientGate(idle.state, 0.55, 0.1);
+  const cut = advanceThrottleTransientGate(press.state, 0.04, 1, true);
+  const restored = advanceThrottleTransientGate(cut.state, 0.55, 1.16);
+  const released = advanceThrottleTransientGate(restored.state, 0, 1.2);
+  assert.equal(press.trigger, true);
+  assert.equal(cut.trigger, false);
+  assert.equal(restored.trigger, false);
+  assert.equal(advanceThrottleTransientGate(released.state, 0.55, 1.3).trigger, true);
 });
 
 test('油门降到重置阈值后才允许下一次机械起音', () => {

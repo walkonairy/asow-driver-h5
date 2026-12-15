@@ -45,7 +45,7 @@ export async function markOfflineProfiles(profileIds: readonly string[]) {
 }
 
 export async function downloadOfflineResources(
-  audioUrls: readonly string[],
+  assetUrls: readonly string[],
   onProgress: (progress: OfflineDownloadProgress) => void,
 ) {
   const pageResponse = await fetch(DRIVER_HOME, { cache: 'reload' });
@@ -56,7 +56,7 @@ export async function downloadOfflineResources(
     ...extractDriverAssetUrls(html),
     '/driver/favicon.svg',
     '/driver/og.png',
-    ...audioUrls,
+    ...assetUrls,
   ]);
   const cache = await caches.open(OFFLINE_CACHE_NAME);
   await cache.put(DRIVER_HOME, pageResponse);

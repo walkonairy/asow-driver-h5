@@ -24,6 +24,8 @@ const EARTH_RADIUS_METERS = 6371000;
 const MAX_GPS_SPEED_KMH = 400;
 const MAX_COORDINATE_SPEED_KMH = 260;
 const MAX_PREDICTION_RATE_KMH_PER_SECOND = 60;
+const MAX_AUDIO_LEAD_KMH = 5;
+const PREDICTION_HOLD_MS = 1000;
 const STALE_FIX_MS = 2800;
 
 function clamp(value: number, minimum: number, maximum: number) {
@@ -48,12 +50,10 @@ function distanceMeters(from: GpsFix, to: GpsFix) {
 export class GpsSpeedTracker {
   private lastFix: GpsFix | null = null;
   private sourceSpeedKmh = 0;
-  private projectedSpeedKmh = 0;
   private predictionRateKmhPerSecond = 0;
   private audioSpeedKmh = 0;
   private audioRateKmhPerSecond = 0;
   private accelerationMs2 = 0;
-  private lastReceivedAtMs = 0;
 
   acceptFix(fix: GpsFix): GpsMeasurement {
     const previous = this.lastFix;
@@ -70,24 +70,26 @@ export class GpsSpeedTracker {
       MAX_GPS_SPEED_KMH,
     );
 
-    if (!previous) {
+    const gapMs = previous ? Math.max(0, Math.round(fix.receivedAtMs - previous.receivedAtMs)) : null;
+    if (gapMs === null) {
       this.audioSpeedKmh = measuredSpeedKmh;
-      this.projectedSpeedKmh = measuredSpeedKmh;
+    } else if (measuredSpeedKmh === 0 || gapMs > STALE_FIX_MS) {
+      this.predictionRateKmhPerSecond = 0;
+      this.accelerationMs2 = 0;
+      this.audioRateKmhPerSecond = 0;
     } else {
       const measuredRate = (measuredSpeedKmh - this.sourceSpeedKmh) / elapsedSeconds;
       const boundedRate = clamp(measuredRate, -MAX_PREDICTION_RATE_KMH_PER_SECOND, MAX_PREDICTION_RATE_KMH_PER_SECOND);
-      const response = clamp(0.35 + Math.abs(boundedRate - this.predictionRateKmhPerSecond) / 60, 0.35, 0.85);
+      const response = 1 - Math.exp(-elapsedSeconds / 0.35);
       this.predictionRateKmhPerSecond = lerp(this.predictionRateKmhPerSecond, boundedRate, response);
-      this.projectedSpeedKmh = measuredSpeedKmh;
     }
 
     this.sourceSpeedKmh = measuredSpeedKmh;
     this.lastFix = fix;
-    this.lastReceivedAtMs = fix.receivedAtMs;
 
     return {
       displaySpeedKmh: measuredSpeedKmh,
-      fixGapMs: previous ? Math.max(0, Math.round(fix.receivedAtMs - previous.receivedAtMs)) : null,
+      fixGapMs: gapMs,
       source: hasSensorSpeed ? 'sensor' : 'coordinates',
     };
   }
@@ -98,27 +100,36 @@ export class GpsSpeedTracker {
     }
 
     const elapsed = clamp(deltaSeconds, 0, 0.1);
-    const isStale = nowMs - this.lastReceivedAtMs > STALE_FIX_MS;
-    if (isStale) this.predictionRateKmhPerSecond *= Math.exp(-1.2 * elapsed);
-    this.projectedSpeedKmh = Math.max(0, this.projectedSpeedKmh + this.predictionRateKmhPerSecond * elapsed);
+    // Anticipate between fixes, then return to the measured speed if the next
+    // fix never arrives. Integrating the last acceleration indefinitely causes
+    // audible upshifts in tunnels.
+    const ageMs = Math.max(0, nowMs - this.lastFix.receivedAtMs);
+    const isStale = ageMs > STALE_FIX_MS;
+    const fade = clamp((ageMs - PREDICTION_HOLD_MS) / (STALE_FIX_MS - PREDICTION_HOLD_MS), 0, 1);
+    const confidence = 1 - fade * fade * (3 - 2 * fade);
+    const leadSeconds = Math.min(ageMs, PREDICTION_HOLD_MS) / 1000;
+    const lead = clamp(this.predictionRateKmhPerSecond * leadSeconds, -MAX_AUDIO_LEAD_KMH, MAX_AUDIO_LEAD_KMH);
+    const targetSpeed = clamp(this.sourceSpeedKmh + lead * confidence, 0, MAX_GPS_SPEED_KMH);
 
     const springFrequency = 20;
     const steps = Math.max(1, Math.ceil(elapsed / 0.02));
     const step = elapsed / steps;
     for (let index = 0; index < steps; index += 1) {
-      const springAcceleration = (this.projectedSpeedKmh - this.audioSpeedKmh) * springFrequency ** 2
+      const springAcceleration = (targetSpeed - this.audioSpeedKmh) * springFrequency ** 2
         - this.audioRateKmhPerSecond * springFrequency * 2;
       this.audioRateKmhPerSecond += springAcceleration * step;
       this.audioSpeedKmh = Math.max(0, this.audioSpeedKmh + this.audioRateKmhPerSecond * step);
     }
 
-    const measuredAccelerationMs2 = clamp(this.audioRateKmhPerSecond / 3.6, -14, 14);
+    // Pedal demand follows measured acceleration. The spring can catch up
+    // with one second of GPS movement in 200 ms, exaggerating it fivefold.
+    const measuredAccelerationMs2 = clamp(this.predictionRateKmhPerSecond / 3.6, -14, 14);
     const accelerationResponse = Math.abs(measuredAccelerationMs2) > Math.abs(this.accelerationMs2) ? 12 : 4;
-    this.accelerationMs2 = lerp(this.accelerationMs2, measuredAccelerationMs2, clamp(elapsed * accelerationResponse, 0, 1));
+    this.accelerationMs2 = lerp(this.accelerationMs2, measuredAccelerationMs2, 1 - Math.exp(-elapsed * accelerationResponse));
 
     return {
       audioSpeedKmh: this.audioSpeedKmh,
-      accelerationMs2: this.accelerationMs2,
+      accelerationMs2: this.accelerationMs2 * confidence,
       hasFix: true,
       isStale,
     };
@@ -127,11 +138,9 @@ export class GpsSpeedTracker {
   reset() {
     this.lastFix = null;
     this.sourceSpeedKmh = 0;
-    this.projectedSpeedKmh = 0;
     this.predictionRateKmhPerSecond = 0;
     this.audioSpeedKmh = 0;
     this.audioRateKmhPerSecond = 0;
     this.accelerationMs2 = 0;
-    this.lastReceivedAtMs = 0;
   }
 }

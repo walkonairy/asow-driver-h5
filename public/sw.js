@@ -1,4 +1,4 @@
-const APP_CACHE = 'asow-driver-app-v1';
+const APP_CACHE = 'asow-driver-app-v2';
 const OFFLINE_CACHE = 'asow-driver-offline';
 const DRIVER_PREFIX = '/driver/';
 const DRIVER_HOME = '/driver/';
@@ -44,7 +44,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname.startsWith('/driver/_next/') || url.pathname === '/driver/favicon.svg' || url.pathname === '/driver/og.png') {
+  if (url.pathname.startsWith('/driver/_next/') || url.pathname.startsWith('/driver/garage/') || url.pathname === '/driver/favicon.svg' || url.pathname === '/driver/og.png') {
     event.respondWith((async () => {
       const cached = await caches.match(request);
       if (cached) return cached;

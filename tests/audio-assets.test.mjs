@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { prepareLoop } from '../lib/sample-engine.ts';
 
 const lfaFiles = ['lfa-v10-idle.wav', 'lfa-v10-2000.wav', 'lfa-v10-8000.wav'];
 
-function readPcm24Wav(fileName) {
-  const buffer = readFileSync(new URL(`../public/audio/premium-demo/${fileName}`, import.meta.url));
+function readPcmWav(fileName) {
+  const buffer = readFileSync(new URL(`../public/audio/${fileName}`, import.meta.url));
   let format;
   let audio;
 
@@ -25,10 +26,8 @@ function readPcm24Wav(fileName) {
   const blockAlign = format.readUInt16LE(12);
   const bitsPerSample = format.readUInt16LE(14);
   assert.equal(formatTag, 1);
-  assert.equal(sampleRate, 96000);
-  assert.equal(bitsPerSample, 24);
-  assert.equal(blockAlign, channels * 3);
-  return { audio, blockAlign, sampleRate };
+  assert.equal(blockAlign, channels * bitsPerSample / 8);
+  return { audio, blockAlign, sampleRate, channels, bitsPerSample };
 }
 
 function edgeRms(audio, offset, byteLength) {
@@ -46,7 +45,9 @@ function edgeRms(audio, offset, byteLength) {
 
 test('LFA 循环音频保持无损规格且首尾响度连续', () => {
   for (const fileName of lfaFiles) {
-    const { audio, blockAlign, sampleRate } = readPcm24Wav(fileName);
+    const { audio, blockAlign, sampleRate, bitsPerSample } = readPcmWav(`premium-demo/${fileName}`);
+    assert.equal(sampleRate, 96000);
+    assert.equal(bitsPerSample, 24);
     const windowBytes = Math.round(sampleRate * 0.02) * blockAlign;
     const startRms = edgeRms(audio, 0, windowBytes);
     const endRms = edgeRms(audio, audio.length - windowBytes, windowBytes);
@@ -55,4 +56,37 @@ test('LFA 循环音频保持无损规格且首尾响度连续', () => {
     assert.ok(audio.length / blockAlign / sampleRate > 1.5);
     assert.ok(edgeRatio < 1.15, `${fileName} 的循环首尾响度差异过大：${edgeRatio.toFixed(3)}`);
   }
+});
+
+function spliceRecording(fileName) {
+  const { audio, blockAlign, sampleRate, channels, bitsPerSample } = readPcmWav(fileName);
+  const bytes = bitsPerSample / 8;
+  const length = audio.length / blockAlign;
+  const pcm = Array.from({ length: channels }, (_, channel) =>
+    Float32Array.from({ length }, (_, frame) => audio.readIntLE(frame * blockAlign + channel * bytes, bytes) / 2 ** (bitsPerSample - 1)));
+  const end = Math.round(sampleRate * prepareLoop({
+    length, sampleRate, duration: length / sampleRate, numberOfChannels: channels,
+    getChannelData: (channel) => pcm[channel],
+  }));
+  // Interpolation on either side of the wrap should see consecutive original
+  // samples, including the slope, at every playback rate and in both channels.
+  assert.ok(end < length && end > length - sampleRate * 0.04);
+  for (let c = 0; c < channels; c++) {
+    for (let i = -4; i <= 4; i++) {
+      const original = audio.readIntLE((end + i) * blockAlign + c * bytes, bytes) / 2 ** (bitsPerSample - 1);
+      assert.equal(pcm[c][i < 0 ? end + i : i], original, fileName);
+    }
+  }
+  return end;
+}
+
+test('英伦 V6 和美式 GT V8 回绕时波形连续', () => {
+  spliceRecording('free-demo/sc-lynx-220.wav');
+  spliceRecording('free-demo/sc-fmc-gt4.wav');
+});
+
+test('双转子的负载与滑行立体声循环保持相同周期', () => {
+  const loadEnd = spliceRecording('unity-free/rotary-x8/med_on.wav');
+  const coastEnd = spliceRecording('unity-free/rotary-x8/med_off.wav');
+  assert.equal(loadEnd, coastEnd);
 });

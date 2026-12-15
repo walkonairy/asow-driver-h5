@@ -5,6 +5,7 @@ export type RpmLoopLayer = {
   anchorRpm: number;
   trimDb?: number;
   playbackRate?: readonly [minimum: number, maximum: number];
+  trafficMinimumRate?: number;
   crossfadeFromPreviousRpm?: readonly [start: number, end: number];
   lowpassHz?: number;
 };
@@ -84,6 +85,18 @@ export function resolveMechanicalGain(speedKmh: number, tuning: MechanicalTuning
   return decibelsToGain((tuning.trimDb ?? 0) + speedBoostDb);
 }
 
+// Single-speed recordings have no idle layer. Blend into the direct RPM
+// ratio so a short tap changes pitch even below the former hard rate floor.
+export function resolveSingleLoopRate(rpm: number, anchorRpm: number, carAudio: boolean, shifting: boolean) {
+  const minimum = carAudio ? 0.38 : 0.32;
+  const maximum = carAudio ? 1.42 : 1.55;
+  const rate = rpm / anchorRpm * (shifting ? 0.9 : 1);
+  const width = minimum * 0.65;
+  if (rate >= minimum + width) return Math.min(rate, maximum);
+  const blend = clamp((rate - minimum + width) / (2 * width), 0, 1);
+  return minimum + width * blend ** 2;
+}
+
 export type ThrottleTransientGateState = {
   initialized: boolean;
   armed: boolean;
@@ -98,10 +111,14 @@ const MAX_THROTTLE_TRANSIENT_VOICES = 2;
 const MIN_THROTTLE_TRANSIENT_DURATION_SECONDS = 0.12;
 const MAX_ENCODED_AUDIO_CACHE_ENTRIES = 12;
 const MAX_DECODED_AUDIO_CACHE_ENTRIES = 24;
+const ENGINE_FADE_SECONDS = 0.18;
+const LOOP_START_LEAD_FRAMES = 128;
 
 let sharedAudioContext: AudioContext | null = null;
+let sharedLimiter: DynamicsCompressorNode | null = null;
 const encodedAudioCache = new Map<string, Promise<ArrayBuffer>>();
 const decodedAudioCache = new Map<string, Promise<AudioBuffer>>();
+const loopEnds = new WeakMap<AudioBuffer, number>();
 
 function readRecentCacheEntry<T>(cache: Map<string, T>, key: string) {
   const value = cache.get(key);
@@ -145,22 +162,70 @@ function getSharedAudioContext() {
   return sharedAudioContext;
 }
 
-function loadDecodedAudio(context: AudioContext, url: string) {
-  const cached = readRecentCacheEntry(decodedAudioCache, url);
+// Join the decoded PCM at the device sample rate. Keep the same overlap length
+// for load and coast stems so equal-length recordings stay in time.
+export function prepareLoop(buffer: AudioBuffer) {
+  const overlap = Math.min(Math.round(buffer.sampleRate * 0.024), Math.floor(buffer.length / 4));
+  if (overlap < 8) return buffer.duration;
+  const loopEnd = buffer.length - overlap;
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel));
+  const error = new Float32Array(overlap);
+  for (const samples of channels) {
+    for (let i = 0; i < overlap; i++) error[i] += (samples[i] - samples[loopEnd + i]) ** 2;
+  }
+  // Find the most similar short section across all channels, away from the
+  // resampler's edge samples. Only this section needs a blend.
+  const blendFrames = Math.max(3, Math.floor(overlap / 3));
+  const guard = Math.max(1, Math.floor(overlap / 12));
+  let blendStart = guard;
+  let cost = 0;
+  for (let i = guard; i < guard + blendFrames; i++) cost += error[i];
+  let bestCost = cost;
+  for (let i = guard + 1; i <= overlap - guard - blendFrames; i++) {
+    cost += error[i + blendFrames - 1] - error[i - 1];
+    if (cost < bestCost) {
+      bestCost = cost;
+      blendStart = i;
+    }
+  }
+  for (const samples of channels) {
+    samples.copyWithin(0, loopEnd, loopEnd + blendStart);
+    for (let i = 0; i < blendFrames; i++) {
+      const pos = blendStart + i;
+      const t = i / (blendFrames - 1);
+      const mix = t * t * (3 - 2 * t);
+      samples[pos] = samples[loopEnd + pos] + mix * (samples[pos] - samples[loopEnd + pos]);
+    }
+  }
+  return loopEnd / buffer.sampleRate;
+}
+
+function createLoopSource(context: AudioContext, buffer: AudioBuffer) {
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  source.loopEnd = loopEnds.get(buffer) ?? buffer.duration;
+  return source;
+}
+
+function loadDecodedAudio(context: AudioContext, url: string, loop = false) {
+  const key = (loop ? 'loop:' : 'sample:') + url;
+  const cached = readRecentCacheEntry(decodedAudioCache, key);
   if (cached) return cached;
 
   const encodedRequest = loadEncodedAudio(url);
   const request = encodedRequest
     .then((encoded) => context.decodeAudioData(encoded.slice(0)))
     .then((buffer) => {
+      if (loop) loopEnds.set(buffer, prepareLoop(buffer));
       if (encodedAudioCache.get(url) === encodedRequest) encodedAudioCache.delete(url);
       return buffer;
     })
     .catch((error) => {
-      if (decodedAudioCache.get(url) === request) decodedAudioCache.delete(url);
+      if (decodedAudioCache.get(key) === request) decodedAudioCache.delete(key);
       throw error;
     });
-  decodedAudioCache.set(url, request);
+  decodedAudioCache.set(key, request);
   trimCache(decodedAudioCache, MAX_DECODED_AUDIO_CACHE_ENTRIES);
   return request;
 }
@@ -191,11 +256,51 @@ function decibelsToGain(decibels: number) {
   return Math.pow(10, decibels / 20);
 }
 
+function holdGain(param: AudioParam, now: number) {
+  if (typeof param.cancelAndHoldAtTime === 'function') {
+    param.cancelAndHoldAtTime(now);
+    return;
+  }
+  const gain = Math.max(0.0001, param.value);
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(gain, now);
+}
+
+// Short linear segments keep these equal-power fades interruptible on car
+// browsers that cannot cancel part of a scheduled value curve.
+function fadeEngineGain(param: AudioParam, level: number, now: number, entering: boolean) {
+  param.setValueAtTime(entering ? 0 : level, now);
+  const segments = 12;
+  for (let i = 1; i <= segments; i++) {
+    const t = i / segments;
+    const gain = entering ? Math.sin(t * Math.PI / 2) : Math.cos(t * Math.PI / 2);
+    param.linearRampToValueAtTime(level * gain, now + ENGINE_FADE_SECONDS * t);
+  }
+}
+
+function getOutputLimiter(context: AudioContext) {
+  if (sharedLimiter?.context === context) return sharedLimiter;
+  const limiter = context.createDynamicsCompressor();
+  limiter.threshold.value = -3;
+  limiter.knee.value = 0;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.001;
+  limiter.release.value = 0.08;
+  const headroom = context.createGain();
+  headroom.gain.value = decibelsToGain(-2);
+  limiter.connect(headroom).connect(context.destination);
+  sharedLimiter = limiter;
+  return limiter;
+}
+
 export function createThrottleTransientGate(): ThrottleTransientGateState {
   return { initialized: false, armed: true, previousLoad: 0, lastTriggerAt: Number.NEGATIVE_INFINITY };
 }
 
-export function advanceThrottleTransientGate(state: ThrottleTransientGateState, load: number, nowSeconds: number) {
+export function advanceThrottleTransientGate(state: ThrottleTransientGateState, load: number, nowSeconds: number, shifting = false) {
+  // The gearbox momentarily cuts torque even when the pedal is held down.
+  // Keep the pre-shift pedal state so restoring torque cannot retrigger a blip.
+  if (shifting) return { state, trigger: false, strength: 0 };
   const nextLoad = clamp(load, 0, 1);
   if (!state.initialized) {
     return {
@@ -292,7 +397,10 @@ export function resolveTrafficRpmLayerMix(rpm: number, speedKmh: number, layers:
   const safeRpm = Math.max(1, rpm);
 
   return layers.map((layer, index) => {
-    const [minimumRate, maximumRate] = layer.playbackRate ?? [0.38, 1.55];
+    const [normalMinimum, maximumRate] = layer.playbackRate ?? [0.38, 1.55];
+    const minimumRate = index === layers.length - 1
+      ? clamp(layer.trafficMinimumRate ?? normalMinimum, normalMinimum, maximumRate)
+      : normalMinimum;
     const weight = index === 0
       ? Math.cos(angle)
       : index === layers.length - 1
@@ -379,17 +487,19 @@ export class SampleEngine {
   private context: AudioContext | null = null;
   private buffer: AudioBuffer | null = null;
   private master: GainNode | null = null;
+  private output: GainNode | null = null;
+  private volume = 1;
   private filter: BiquadFilterNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
   private lowpassFilter: BiquadFilterNode | null = null;
   private rpmLoopBus: GainNode | null = null;
+  private continuousBus: GainNode | null = null;
   private loopSources: Array<AudioBufferSourceNode | null> = [];
   private loopGains: Array<GainNode | null> = [];
   private coastLoopSources: Array<AudioBufferSourceNode | null> = [];
   private coastLoopGains: Array<GainNode | null> = [];
   private rpmLayers: RpmLoopLayer[] = [];
   private startupVoice: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
-  private startupMixUntil = 0;
   private throttleTransientBuffer: AudioBuffer | null = null;
   private throttleTransientGain = decibelsToGain(-8);
   private throttleTransientStartOffset = 0;
@@ -401,6 +511,9 @@ export class SampleEngine {
   private rpmRatio = 0;
   private currentRpm = 0;
   private load = 0;
+  private speedKmh = 0;
+  private rpmLayerMode: RpmLayerMode = 'normal';
+  private shifting = false;
   private sampleStart = 0.08;
   private sampleEnd = 0.86;
   private stopped = false;
@@ -425,6 +538,7 @@ export class SampleEngine {
     this.mechanicalTuning = options.mechanicalTuning;
     this.rpmLayers = normalizeRpmLayers(options.rpmLayers);
     this.currentRpm = options.initialRpm ?? this.rpmLayers[0]?.anchorRpm ?? 0;
+    this.rpmLayerMode = options.initialRpmLayerMode ?? 'normal';
 
     const legacyLoopUrls = options.loadUrl && options.coastUrl ? [options.loadUrl, options.coastUrl] : [];
     const continuousUrls = this.rpmLayers.length > 0
@@ -435,22 +549,26 @@ export class SampleEngine {
           ? [options.url]
           : [];
     if (continuousUrls.length === 0) throw new Error('没有可用的发动机录音');
-    const urls = collectEngineAudioUrls({ ...options, rpmLayers: this.rpmLayers });
-    const immediateUrls = this.rpmLayers.length > 0
-      ? collectInitialAudioUrls({ ...options, rpmLayers: this.rpmLayers })
-      : urls;
+    const immediateUrls = collectInitialAudioUrls({ ...options, rpmLayers: this.rpmLayers })
+      .filter((url) => continuousUrls.includes(url));
+    const looping = this.rpmLayers.length > 0 || legacyLoopUrls.length > 0;
 
     const abortController = new AbortController();
     this.abortController = abortController;
-    const buffers = await Promise.all(immediateUrls.map((url) => waitForAbort(loadDecodedAudio(context, url), abortController.signal)));
+    // Resume within the ignition gesture, before waiting for network or decoding.
+    const decode = (url: string, loop = false) => waitForAbort(loadDecodedAudio(context, url, loop), abortController.signal);
+    const [buffers, throttleBuffer, startupBuffer] = await Promise.all([
+      Promise.all(immediateUrls.map((url) => decode(url, looping))),
+      options.throttleTransient ? decode(options.throttleTransient.url) : null,
+      options.playStartupSound && options.startupSound ? decode(options.startupSound.url) : null,
+      waitForAbort(context.resume(), abortController.signal),
+    ]);
     this.ensureActive();
     this.abortController = null;
     this.buffer = buffers[0];
-    await context.resume();
-    this.ensureActive();
 
     const bufferByUrl = new Map(immediateUrls.map((url, index) => [url, buffers[index]]));
-    this.throttleTransientBuffer = options.throttleTransient ? bufferByUrl.get(options.throttleTransient.url) ?? null : null;
+    this.throttleTransientBuffer = throttleBuffer;
     this.throttleTransientGain = decibelsToGain(options.throttleTransient?.trimDb ?? -8);
     this.throttleTransientStartOffset = options.throttleTransient?.startOffsetSeconds ?? 0;
     this.throttleTransientGate = createThrottleTransientGate();
@@ -461,9 +579,6 @@ export class SampleEngine {
     const presence = context.createBiquadFilter();
     const lowpass = context.createBiquadFilter();
     const compressor = context.createDynamicsCompressor();
-    const limiter = context.createDynamicsCompressor();
-
-    master.gain.value = 0.0001;
     highpass.type = 'highpass';
     highpass.frequency.value = this.carAudio ? 42 : 30;
     highpass.Q.value = 0.5;
@@ -486,27 +601,29 @@ export class SampleEngine {
     compressor.ratio.value = this.carAudio ? 2.2 : 1.6;
     compressor.attack.value = this.carAudio ? 0.008 : 0.012;
     compressor.release.value = this.carAudio ? 0.16 : 0.12;
-    limiter.threshold.value = -1.5;
-    limiter.knee.value = 0;
-    limiter.ratio.value = 20;
-    limiter.attack.value = 0.002;
-    limiter.release.value = 0.08;
 
+    const output = context.createGain();
+    output.gain.value = this.volume;
+    output.connect(getOutputLimiter(context));
+    this.output = output;
     if (this.carAudio) {
-      master.connect(highpass).connect(bass).connect(mud).connect(presence).connect(lowpass).connect(compressor).connect(limiter).connect(context.destination);
+      master.connect(highpass).connect(bass).connect(mud).connect(presence).connect(lowpass).connect(compressor).connect(output);
     } else {
-      master.connect(highpass).connect(presence).connect(compressor).connect(context.destination);
+      master.connect(highpass).connect(presence).connect(compressor).connect(output);
     }
-    master.gain.exponentialRampToValueAtTime(this.carAudio ? 0.5 : 0.68, context.currentTime + 0.32);
+    fadeEngineGain(master.gain, this.carAudio ? 0.5 : 0.68, context.currentTime, true);
     this.master = master;
     this.filter = presence;
     this.bassFilter = bass;
     this.lowpassFilter = lowpass;
 
-    const startupBuffer = options.startupSound && options.playStartupSound
-      ? bufferByUrl.get(options.startupSound.url)
-      : undefined;
-    if (startupBuffer && options.startupSound) this.playStartup(startupBuffer, options.startupSound);
+    let continuousBus = master;
+    if (startupBuffer && options.startupSound) {
+      continuousBus = context.createGain();
+      continuousBus.connect(master);
+      this.playStartup(startupBuffer, options.startupSound, continuousBus);
+    }
+    this.continuousBus = continuousBus;
 
     if (this.rpmLayers.length > 0) {
       const loopBus = context.createGain();
@@ -526,9 +643,9 @@ export class SampleEngine {
         loopPresence.frequency.value = 1600;
         loopPresence.Q.value = 0.8;
         loopPresence.gain.value = options.rpmLoopTuning.presenceDb ?? 0;
-        loopBus.connect(loopHighpass).connect(loopMud).connect(loopPresence).connect(master);
+        loopBus.connect(loopHighpass).connect(loopMud).connect(loopPresence).connect(continuousBus);
       } else {
-        loopBus.connect(master);
+        loopBus.connect(continuousBus);
       }
       this.rpmLoopBus = loopBus;
       this.loopSources = this.rpmLayers.map(() => null);
@@ -543,17 +660,16 @@ export class SampleEngine {
       void this.loadRemainingRpmLayers(context, bufferByUrl);
     } else if (legacyLoopUrls.length > 0) {
       buffers.forEach((buffer, index) => {
-        const source = context.createBufferSource();
+        const source = createLoopSource(context, buffer);
         const gain = context.createGain();
-        source.buffer = buffer;
-        source.loop = true;
-        source.playbackRate.value = this.carAudio ? 0.38 : 0.32;
+        source.playbackRate.value = resolveSingleLoopRate(this.currentRpm, this.anchorRpm, this.carAudio, false);
         gain.gain.value = buffers.length === 1 ? (this.carAudio ? 0.58 : 0.76) : index === 0 ? 0.0001 : (this.carAudio ? 0.61 : 0.72);
-        source.connect(gain).connect(master);
-        source.start();
+        source.connect(gain).connect(continuousBus);
         this.loopSources.push(source);
         this.loopGains.push(gain);
       });
+      const startAt = context.currentTime + LOOP_START_LEAD_FRAMES / context.sampleRate;
+      this.loopSources.forEach((source) => source?.start(startAt));
     } else {
       this.nextGrainTime = context.currentTime;
       this.scheduleGrains();
@@ -563,14 +679,21 @@ export class SampleEngine {
 
   setDynamics(rpm: number, redline: number, load: number, speedKmh = 0, rpmLayerMode: RpmLayerMode = 'normal', shifting = false) {
     if (!this.context || !this.filter) return;
-    this.currentRpm = rpm;
-    this.rpmRatio = clamp(rpm / redline, 0, 1);
-    this.load = clamp(load, 0, 1);
-
+    const ratio = clamp(rpm / redline, 0, 1);
+    const demand = clamp(load, 0, 1);
     const now = this.context.currentTime;
-    const mechanicalGain = resolveMechanicalGain(speedKmh, this.mechanicalTuning);
-    const transientDecision = advanceThrottleTransientGate(this.throttleTransientGate, this.load, now);
+    const previousGate = this.throttleTransientGate;
+    const transientDecision = advanceThrottleTransientGate(previousGate, demand, now, shifting);
     this.throttleTransientGate = transientDecision.state;
+    if (previousGate.initialized && rpm === this.currentRpm && ratio === this.rpmRatio
+      && demand === this.load && speedKmh === this.speedKmh && rpmLayerMode === this.rpmLayerMode && shifting === this.shifting) return;
+    this.currentRpm = rpm;
+    this.rpmRatio = ratio;
+    this.load = demand;
+    this.speedKmh = speedKmh;
+    this.rpmLayerMode = rpmLayerMode;
+    this.shifting = shifting;
+
     if (transientDecision.trigger && this.rpmRatio <= 0.5) this.playThrottleTransient(transientDecision.strength);
     this.filter.frequency.setTargetAtTime(this.carAudio ? 2500 + this.rpmRatio * 1200 : 1200 + this.rpmRatio * 1800, now, 0.08);
     this.filter.gain.setTargetAtTime(this.carAudio ? this.carPresenceDb + this.load * 1.2 : 1.2 + this.load * 1.3, now, 0.08);
@@ -579,30 +702,14 @@ export class SampleEngine {
       this.lowpassFilter?.frequency.setTargetAtTime(Math.min(20000, this.carLowpassBaseHz + this.rpmRatio * 3000), now, 0.12);
     }
 
-    if (this.rpmLayers.length > 0 && this.rpmLoopBus) {
-      const mix = rpmLayerMode === 'idle-high'
-        ? resolveTrafficRpmLayerMix(rpm, speedKmh, this.rpmLayers, shifting)
-        : resolveRpmLayerMix(rpm, this.rpmLayers, shifting ? 0.9 : 1);
-      mix.forEach((layerMix, index) => {
-        const layer = this.rpmLayers[index];
-        const loadMix = resolveRpmLayerLoadGains(layerMix.gain, this.load, Boolean(layer.coastUrl), layer.coastTrimDb);
-        this.loopSources[index]?.playbackRate.setTargetAtTime(layerMix.playbackRate, now, 0.04);
-        this.coastLoopSources[index]?.playbackRate.setTargetAtTime(layerMix.playbackRate, now, 0.04);
-        this.loopGains[index]?.gain.setTargetAtTime(Math.max(0.0001, loadMix.loadGain), now, 0.05);
-        this.coastLoopGains[index]?.gain.setTargetAtTime(Math.max(0.0001, loadMix.coastGain), now, 0.07);
-      });
-      const hasCoastTracks = this.rpmLayers.some((layer) => Boolean(layer.coastUrl));
-      const baseGain = this.carAudio ? 0.68 : 0.74;
-      const loadGain = hasCoastTracks ? 0.08 : this.carAudio ? 0.2 : 0.22;
-      const targetGain = (baseGain + Math.sqrt(this.load) * loadGain) * mechanicalGain * (shifting ? 0.72 : 1);
-      this.rpmLoopBus.gain.setTargetAtTime(now < this.startupMixUntil ? 0.08 : targetGain, now, 0.06);
+    if (this.rpmLoopBus) {
+      this.updateRpmLoops(now);
       return;
     }
 
     if (this.loopSources.length > 0) {
-      const minimumRate = this.carAudio ? 0.38 : 0.32;
-      const maximumRate = this.carAudio ? 1.42 : 1.55;
-      const playbackRate = clamp((rpm / this.anchorRpm) * (shifting ? 0.9 : 1), minimumRate, maximumRate);
+      const mechanicalGain = resolveMechanicalGain(speedKmh, this.mechanicalTuning);
+      const playbackRate = resolveSingleLoopRate(rpm, this.anchorRpm, this.carAudio, shifting);
       this.loopSources.forEach((source) => source?.playbackRate.setTargetAtTime(playbackRate, now, 0.06));
       if (this.loopSources.length === 1) {
         const baseGain = this.carAudio ? 0.58 : 0.76;
@@ -617,9 +724,14 @@ export class SampleEngine {
     }
   }
 
+  setVolume(level: number) {
+    this.volume = clamp(level, 0, 1);
+    if (this.output && this.context) this.output.gain.setTargetAtTime(this.volume, this.context.currentTime, 0.025);
+  }
+
   async resume() {
     if (!this.context || this.context.state === 'closed') return false;
-    if (this.context.state !== 'suspended') return true;
+    if (this.context.state === 'running') return true;
     try {
       await this.context.resume();
       return true;
@@ -640,7 +752,7 @@ export class SampleEngine {
       previousLoad: this.load,
       lastTriggerAt: now,
     };
-    if (context.state === 'suspended') void context.resume().catch(() => undefined);
+    if (context.state !== 'running') void this.resume();
     return this.playThrottleTransient(strength);
   }
 
@@ -654,6 +766,7 @@ export class SampleEngine {
 
     const context = this.context;
     const master = this.master;
+    const output = this.output;
     const sources = [
       ...this.loopSources.filter((source): source is AudioBufferSourceNode => source !== null),
       ...this.coastLoopSources.filter((source): source is AudioBufferSourceNode => source !== null),
@@ -662,17 +775,18 @@ export class SampleEngine {
     ];
     this.context = null;
     this.master = null;
+    this.output = null;
     this.filter = null;
     this.bassFilter = null;
     this.lowpassFilter = null;
     this.rpmLoopBus = null;
+    this.continuousBus = null;
     this.loopSources = [];
     this.loopGains = [];
     this.coastLoopSources = [];
     this.coastLoopGains = [];
     this.rpmLayers = [];
     this.startupVoice = null;
-    this.startupMixUntil = 0;
     this.throttleTransientBuffer = null;
     this.throttleTransientStartOffset = 0;
     this.throttleTransientVoices = [];
@@ -683,11 +797,12 @@ export class SampleEngine {
     if (!master) return;
 
     const now = context.currentTime;
-    master.gain.cancelAndHoldAtTime(now);
-    master.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    const level = master.gain.value;
+    holdGain(master.gain, now);
+    fadeEngineGain(master.gain, level, now, false);
     sources.forEach((source) => {
       try {
-        source.stop(now + 0.23);
+        source.stop(now + ENGINE_FADE_SECONDS + 0.01);
       } catch {
         // A source can already be stopped while a rapid profile switch is settling.
       }
@@ -695,7 +810,36 @@ export class SampleEngine {
     window.setTimeout(() => {
       sources.forEach((source) => source.disconnect());
       master.disconnect();
-    }, 260);
+      output?.disconnect();
+    }, (ENGINE_FADE_SECONDS + 0.05) * 1000);
+  }
+
+  private mixForLayers(layers: readonly RpmLoopLayer[]) {
+    return this.rpmLayerMode === 'idle-high'
+      ? resolveTrafficRpmLayerMix(this.currentRpm, this.speedKmh, layers, this.shifting)
+      : resolveRpmLayerMix(this.currentRpm, layers, this.shifting ? 0.9 : 1);
+  }
+
+  private updateRpmLoops(now: number) {
+    if (!this.rpmLoopBus) return;
+    const mix = this.mixForLayers(this.rpmLayers.filter((_, index) => this.loopSources[index]));
+    let readyIndex = 0;
+    this.loopSources.forEach((source, index) => {
+      if (!source) return;
+      const layer = this.rpmLayers[index];
+      const layerMix = mix[readyIndex++];
+      const gains = resolveRpmLayerLoadGains(layerMix.gain, this.load, Boolean(layer.coastUrl), layer.coastTrimDb);
+      source.playbackRate.setTargetAtTime(layerMix.playbackRate, now, 0.04);
+      this.coastLoopSources[index]?.playbackRate.setTargetAtTime(layerMix.playbackRate, now, 0.04);
+      this.loopGains[index]?.gain.setTargetAtTime(gains.loadGain, now, 0.05);
+      this.coastLoopGains[index]?.gain.setTargetAtTime(gains.coastGain, now, 0.05);
+    });
+    const hasCoastTracks = this.rpmLayers.some((layer) => layer.coastUrl);
+    const baseGain = this.carAudio ? 0.68 : 0.74;
+    const loadGain = hasCoastTracks ? 0.08 : this.carAudio ? 0.2 : 0.22;
+    const mechanicalGain = resolveMechanicalGain(this.speedKmh, this.mechanicalTuning);
+    const targetGain = (baseGain + Math.sqrt(this.load) * loadGain) * mechanicalGain * (this.shifting ? 0.72 : 1);
+    this.rpmLoopBus.gain.setTargetAtTime(targetGain, now, 0.06);
   }
 
   private attachRpmLayer(context: AudioContext, index: number, loadBuffer: AudioBuffer, coastBuffer?: AudioBuffer) {
@@ -703,16 +847,13 @@ export class SampleEngine {
     const loopBus = this.rpmLoopBus;
     if (!layer || !loopBus || this.stopped || this.context !== context || this.loopSources[index]) return;
 
-    const loadSource = context.createBufferSource();
+    const loadSource = createLoopSource(context, loadBuffer);
     const loadGain = context.createGain();
-    const initialMix = resolveRpmLayerMix(this.currentRpm || layer.anchorRpm, this.rpmLayers)[index];
-    loadSource.buffer = loadBuffer;
-    loadSource.loop = true;
+    const initialMix = this.mixForLayers(this.rpmLayers)[index];
     loadSource.playbackRate.value = initialMix.playbackRate;
     // A decoded layer may arrive while the car is already accelerating. Start it
-    // silent and let the next dynamics frame fade it in instead of exposing the
-    // buffer's first sample at full gain.
-    loadGain.gain.value = 0.0001;
+    // silent, then crossfade immediately, even if RPM holds steady.
+    loadGain.gain.value = 0;
     let destination: AudioNode = loopBus;
     if (layer.lowpassHz) {
       const lowpass = context.createBiquadFilter();
@@ -723,36 +864,35 @@ export class SampleEngine {
       destination = lowpass;
     }
     loadSource.connect(loadGain).connect(destination);
-    loadSource.start();
     this.loopSources[index] = loadSource;
     this.loopGains[index] = loadGain;
 
     if (coastBuffer) {
-      const coastSource = context.createBufferSource();
+      const coastSource = createLoopSource(context, coastBuffer);
       const coastGain = context.createGain();
-      coastSource.buffer = coastBuffer;
-      coastSource.loop = true;
       coastSource.playbackRate.value = initialMix.playbackRate;
-      coastGain.gain.value = 0.0001;
+      coastGain.gain.value = 0;
       coastSource.connect(coastGain).connect(destination);
-      coastSource.start();
       this.coastLoopSources[index] = coastSource;
       this.coastLoopGains[index] = coastGain;
     }
+    const now = context.currentTime;
+    const startAt = now + LOOP_START_LEAD_FRAMES / context.sampleRate;
+    loadSource.start(startAt);
+    this.coastLoopSources[index]?.start(startAt);
+    this.updateRpmLoops(now);
   }
 
   private async loadRemainingRpmLayers(context: AudioContext, loadedBuffers: Map<string, AudioBuffer>) {
+    const getLoop = (url: string) => loadedBuffers.get(url) ?? loadDecodedAudio(context, url, true);
     await Promise.allSettled(this.rpmLayers.map(async (layer, index) => {
       if (this.loopSources[index]) return;
-      const loadBuffer = loadedBuffers.get(layer.url) ?? await loadDecodedAudio(context, layer.url);
-      const coastBuffer = layer.coastUrl
-        ? loadedBuffers.get(layer.coastUrl) ?? await loadDecodedAudio(context, layer.coastUrl)
-        : undefined;
+      const [loadBuffer, coastBuffer] = await Promise.all([getLoop(layer.url), layer.coastUrl ? getLoop(layer.coastUrl) : undefined]);
       this.attachRpmLayer(context, index, loadBuffer, coastBuffer);
     }));
   }
 
-  private playStartup(buffer: AudioBuffer, startup: StartupSound) {
+  private playStartup(buffer: AudioBuffer, startup: StartupSound, continuousBus: GainNode) {
     const context = this.context;
     const master = this.master;
     if (!context || !master || this.stopped) return;
@@ -760,16 +900,25 @@ export class SampleEngine {
     const source = context.createBufferSource();
     const gain = context.createGain();
     source.buffer = buffer;
-    gain.gain.value = decibelsToGain(startup.trimDb ?? 0);
+    const now = context.currentTime;
+    const end = now + playbackWindow.duration;
+    const fade = Math.min(0.16, playbackWindow.duration / 2);
+    const level = decibelsToGain(startup.trimDb ?? 0);
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(level, now + Math.min(0.006, fade));
+    gain.gain.setValueAtTime(level, end - fade);
+    gain.gain.linearRampToValueAtTime(0, end);
+    continuousBus.gain.setValueAtTime(0.1, now);
+    continuousBus.gain.setValueAtTime(0.1, end - fade);
+    continuousBus.gain.linearRampToValueAtTime(1, end);
     source.connect(gain).connect(master);
     this.startupVoice = { source, gain };
-    this.startupMixUntil = context.currentTime + playbackWindow.duration;
     source.onended = () => {
       if (this.startupVoice?.source === source) this.startupVoice = null;
       source.disconnect();
       gain.disconnect();
     };
-    source.start(context.currentTime, playbackWindow.startOffset);
+    source.start(now, playbackWindow.startOffset);
   }
 
   private ensureActive() {
@@ -786,7 +935,7 @@ export class SampleEngine {
     if (this.throttleTransientVoices.length >= MAX_THROTTLE_TRANSIENT_VOICES) {
       const oldest = this.throttleTransientVoices.shift();
       if (oldest) {
-        oldest.gain.gain.cancelAndHoldAtTime(now);
+        holdGain(oldest.gain.gain, now);
         oldest.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.015);
         try {
           oldest.source.stop(now + 0.016);
@@ -823,10 +972,12 @@ export class SampleEngine {
   private scheduleGrains() {
     const context = this.context;
     const buffer = this.buffer;
-    const master = this.master;
-    if (!context || !buffer || !master || this.stopped) return;
+    const bus = this.continuousBus;
+    if (!context || !buffer || !bus || this.stopped) return;
 
-    const scheduleUntil = context.currentTime + 0.28;
+    const now = context.currentTime;
+    this.nextGrainTime = Math.max(this.nextGrainTime, now);
+    const scheduleUntil = now + 0.28;
     while (this.nextGrainTime < scheduleUntil) {
       const grainDuration = 0.95;
       const jitter = (Math.random() - 0.5) * 0.006;
@@ -842,7 +993,7 @@ export class SampleEngine {
       envelope.gain.setValueAtTime(0.38 + this.load * 0.07, this.nextGrainTime + grainDuration - 0.2);
       envelope.gain.exponentialRampToValueAtTime(0.0001, this.nextGrainTime + grainDuration);
 
-      source.connect(envelope).connect(master);
+      source.connect(envelope).connect(bus);
       source.start(this.nextGrainTime, offset, grainDuration);
       source.stop(this.nextGrainTime + grainDuration + 0.02);
       this.nextGrainTime += 0.38;

@@ -1,15 +1,14 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono } from 'next/font/google';
+import localFont from 'next/font/local';
 import './globals.css';
 
-const geistSans = Geist({
-  variable: '--font-geist-sans',
-  subsets: ['latin'],
-});
-
-const geistMono = Geist_Mono({
-  variable: '--font-geist-mono',
-  subsets: ['latin'],
+const barlow = localFont({
+  src: [
+    { path: './fonts/barlow-condensed-600.woff2', weight: '600', style: 'normal' },
+    { path: './fonts/barlow-condensed-700-italic.woff2', weight: '700', style: 'italic' },
+  ],
+  variable: '--font-barlow',
+  display: 'swap',
 });
 
 const publicUrl = 'https://weiguanghuilu.online/driver';
@@ -18,7 +17,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(`${publicUrl}/`),
   title: 'ASOW Driver — 真实超跑声浪',
   description: '使用真实车辆录音、GPS 车速和颗粒采样技术模拟超跑声浪。',
-  icons: { icon: `${publicUrl}/favicon.svg` },
+  icons: { icon: '/driver/favicon.svg' },
   openGraph: {
     title: 'ASOW Driver — 真实超跑声浪',
     description: '真实车辆录音随 GPS 车速、挡位和转速实时变化。',
@@ -39,11 +38,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
-        {children}
-      </body>
+      <body className={barlow.variable}>{children}</body>
     </html>
   );
 }
